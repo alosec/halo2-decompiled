@@ -64,7 +64,7 @@ PRIVATE inline long swizzle_log2(dword value)
 // them differs: this build widens the third argument into EDI and the second into ESI at the entry where
 // retail copies the third into SI as a word and widens the second only where it is used.
 // MiniMax S (11-06): no new form, no lower score: the two coordinates still arrive in the other registers (retail x in EDX, ours in CX), so the widened copies, the two table lookups and the common count keep different homes; retail's minimum branches once and stores the common count after the join.
-// score 57 (was 57; before that 57 was 82): both logarithms now have retail's loop and the common count is
+// score 57 (was 57): earlier 82. Both logarithms now have retail's loop and the common count is
 // taken by retail's branch, so the height count sits in ebx as in retail; left: the row
 // coordinate (retail keeps it 16-bit in si and widens it late), the column (retail
 // widens dx only after the mask) and the two bit registers (retail x in edi, ours in edx).
@@ -324,6 +324,25 @@ PRIVATE inline long swizzle_log2(dword value)
 // P574: Immutable width/height/mask producers, seven subsets then complete
 // immutable minimum graph: 57/57/57/57/57/57/57/80. NOT kept: no exact delayed
 // coordinate promotion or native common-count join; original full body restored.
+// N408: Mask both coordinates before branch (long/short) 117/95. High-arm intersection split
+// (long/short/dword) 67/81/67. High index from the intersection at use 57. Mask from full-width
+// unsigned or signed-short span 57/57. NOT kept: ties or regressions. Coordinate promotions and the common-count home differ.
+// Round 625: unsigned word/dword table coordinates in the wide arm for the high band
+// 63/81, or both bands 125/81; word/dword after shifting the high band 90/57;
+// word/dword table coordinates before the branch 132/81. Signed suffixes retained in all forms.
+// Restored. The full-coordinate widenings still precede the logarithms and the common
+// count still spills from a different register.
+// M465: common signed high mask with short low mask 99; common signed high mask with long low mask 96;
+// high bands first and short low mask 88; high bands first and long low mask 134; branch-owned bands
+// and short low mask 103; branch-owned bands and long low mask 89; per-axis conditional high band and
+// short low mask 168; per-axis conditional high band and long low mask 165.
+// NOT kept: table-band forms grow the body and leave the early coordinate promotions.
+// The long low mask after high bands also loses both matched callers.
+// M3 lane 1 r169 (h2m fast with 0x136140 and 0x359e0, both MATCH except where noted; control 57): a forced-ranking search
+// on this body: x_bits given EDI 29, the y copy ranked above the x copy 47 (the allocator ranks them 65 vs 63: the y copy
+// is live through one more block, the else-if test, so it loses 2). Forms: the tail shifts reading the short parameters
+// 146 (313 B; 0x136140 125), only the y tail reading `y` 133 (304 B; 0x136140 28); the two bit words as `long` 57; the
+// six table reads through a named table pointer 57; the mask held in a `long` 61.
 // @retail 0x358d0
 void function_358d0(short width, short x, short y, short height, dword *out)
 {

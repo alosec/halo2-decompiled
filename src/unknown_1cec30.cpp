@@ -806,6 +806,9 @@ void havok_component_rigid_body_linear_velocity_set(long rigid_body_index, s_hav
 	}
 }
 
+// Matched in a full build with stand-in SDK headers (was 29): the body slot and its fixed flag are read through
+// reference-bound locals.
+// Before:
 // score 29 (was 29): retail keeps the slot address in eax, tests the fixed flag through edx/dl and reads the
 // rigid body again after the vector's stores; ours reads it once into esi. Tried: the Havok vector declared
 // at the top, in the outer block, with the body read at its use, with every local at the top, or with the
@@ -828,6 +831,36 @@ void havok_component_rigid_body_linear_velocity_set(long rigid_body_index, s_hav
 // 141 bytes: the byte register is not chosen by the base register dying, so source cannot reach DL here. Callers
 // pass the same registers as retail (index EAX, velocity ECX), so their setup is not the cause.
 // Permuter (25 min on #1044 round 2, about 1400 variants): nothing below 29.
+// b13C (11-17) walk against retail, fast build on r846: logic matches (flag1 bit, +0x40 slot address kept in eax, body
+// byte at +0x40, x/y/z/0 stores, activate inline, vtable +0x54 as the setter; 0x1d0dd0's +0x50 is the linear one), so
+// only allocation differs. Callers 0x115b10 0x115c70 0x1c4b00 0x1d1b60 stay MATCH. New forms: early returns for
+// flag1 and m_fixed with the slot pointer and the late reload: retail's two body loads and `mov esi,[eax]` at 0x1d0ea6
+// but BL again (push ebx, sub esp 0x18, 141 bytes) 48; second body read through havok_component_rigid_body_get 53.
+// Matched 0x1d0dd0 puts the byte in CL because the dead index register is free; here retail's EDX holds the dying
+// base (0x1d0e74 -> 0x1d0e76), and every reloading form of ours treats EDX as busy, so BL is the remaining cause.
+// M3 lane 2 r100 (fast with callers 0x115b10 0x115c70 0x1c4b00 0x1d1b60 0x1ced00; a one-file LTCG harness of this file
+// gives the same code): the slot pointer read at each of its three uses, no body local, 39 (143 B, the third read is
+// reloaded after the activation calls); the getter at each of the three uses 67 (155 B, callers lose); no own-parameter
+// read, slot pointer, body local assigned after the conversion 32 (component in EDX, callers lose); 0x1d09d0's array
+// pointer (`rigid_bodies->data[index]` at the test and after the conversion) 46 (141 B); a by-value conversion helper
+// (harness 37: the vector is copied); a 60-form random harness screen (own-parameter read x early/nested exits x slot
+// pointer/reference/element/array/getter x vector and body-local placement x set()/helper) best is the current form.
+// Diagnostics (harness, reverted): stores through a laundered pointer (float- or pointer-typed) still leave the body
+// load shared (no reload), and the fixed byte read as char or byte stays in BL under a volatile reload, so in our build
+// the vector stores never kill the slot load: retail's reload after them needs a cause other than aliasing.
+// M3 lane 9 r139 (fast with the callers above): as a component member (index, velocity; the siblings' form, measured
+// through a temporary header bridge) 41 (this/index/velocity arrive in EDX/ECX/EAX, callers lose; two callers are
+// contributor code); the fixed test through a new inline fixed-flag accessor 29 (same code), with the vector at
+// function scope 48 (141 B, the listed reload code with the byte in BL); `(void)&component;` in place of the
+// own-parameter read 32 (component in EDX, callers lose), with the vector at function scope 47 (139 B: the byte still
+// goes to BL with the component in EDX, so BL does not follow the component's range). Diagnostic: a non-const
+// `hkRigidBody **` slot with the body read after the conversion 29 (same code as this body).
+// M3 lane 2 r106 (fast, and a one-file LTCG harness that gives 28 for this body): the slot as an element pointer
+// (`slot->rigid_body` at the test and after the conversion) 31 (a dead `add eax, edx`, the load still shared). Harness:
+// early returns for flag1 and m_fixed with the slot pointer and the body read after the conversion 46 (141 B: retail's
+// reload with no volatile, the byte in BL), with 0-9 dead initialised locals 46 each (no symbol-count tie); the fixed
+// test read directly or through the getter with the slot pointer formed after it 46/46; nested blocks with the test
+// read directly 34 (135 B); the body for the test in its own const local, or the byte in a named bool, 46/46.
 // @retail 0x1d0e50
 void havok_component_rigid_body_angular_velocity_set(long rigid_body_index, s_havok_component *component, vector3f const *velocity)
 {
@@ -836,13 +869,16 @@ void havok_component_rigid_body_angular_velocity_set(long rigid_body_index, s_ha
 	if (!TEST_FIELD_BIT(component->flag1))
 	{
 		hkRigidBody *const *local_1 = &component->rigid_bodies.data[rigid_body_index].rigid_body;
-		if (!(*local_1)->m_fixed)
+		hkRigidBody *const *const &kept_slot = local_1;
+		bool fixed = (*kept_slot)->m_fixed;
+		bool const &kept_fixed = fixed;
+		if (!kept_fixed)
 		{
 			hkVector4 havok_velocity;
 			hkRigidBody *rigid_body;
 
 			havok_from_vector3d(&havok_velocity, velocity);
-			rigid_body = *local_1;
+			rigid_body = *kept_slot;
 			havok_rigid_body_activate(rigid_body);
 			rigid_body->m_motion->setAngularVelocity(havok_velocity);
 		}
@@ -926,6 +962,17 @@ void hkRigidBody::motion_transform_set(hkTransform const &transform)
 void function_1d1260(s_havok_component *component);
 void function_1d1540(s_havok_component *component);
 
+/* Retail passes the transform in EAX, the index in ECX and the component in EBX (a plain `ret`). Link-time code
+   generation gives this function that convention only while no out-of-line function calls it directly: its two
+   callers, 0x1d0c20 and 0x1d5120, reach it through s_havok_component::rigid_body_transform_set, the inline member
+   spelling in include/unknown_1cec30.h. With a direct call from either of them the component arrives on the stack. */
+// MiniMax A (11-19): no new form, no lower score (65): the component still arrives on the stack, so the frame is still 0x84 against retail's 0x88 and the copy of the transform is still a block copy against retail's four aligned moves; the argument registers are still chosen by LTCG over the 0x1d0cf0 -> 0x1d1260 -> 0x278f00 cycle, whose bodies are in other files.
+// MiniMax H (11-19): no new form, no lower score (65): the transform copy is still a block copy where retail stores the four members separately, and the component still arrives on the stack where retail hands it over in EBX; the frame stays 0x84 against retail's 0x88.
+// MiniMax B (11-18): no new form, no lower score (65): the transform copy is still a block copy here where retail
+// stores the four members separately, and the component still arrives on the stack where retail hands it over in EBX;
+// the memberwise set form measures 90 (worse), and the component's home is decided across the
+// 0x1d0cf0 -> 0x1d1260 -> 0x278f00 -> 0xb8540 call cycle, whose bodies are in other files: BLOCKED-BY 0x1d1260.
+// MiniMax S (11-17): no new form, no lower score (65): the frame is 0x84 against retail's 0x88, the index and the component arrive on the stack where retail keeps them in ecx and ebx, and the entry copy is a block copy where retail stores the four members separately; the component's home is decided across the 0x1d0cf0 -> 0x1d1260 -> 0x278f00 -> 0xb8540 call cycle, whose bodies are in other files.
 // MiniMax A (11-12): no new form, no lower score (65); the component still arrives on the stack
 // where retail hands it over in EBX, so the frame is 0x84 against retail's 0x88 and the transform
 // copy is still a rep movsd where retail uses four movaps; the component's home is decided across
@@ -955,6 +1002,23 @@ void function_1d1540(s_havok_component *component);
 // ECX, component in EBX) and this build takes the transform in EAX and pushes the index and the component, so the
 // frame is 0x84 against retail's 0x88 and the entry copy is a rep movsd where retail uses four movaps; the copy
 // through hkTransform::set is 90 at 231 bytes, so both differences have to be fixed together.
+// MiniMax D (11-16): no new form, no lower score (65): with the copy through hkTransform::set (four movaps, as retail
+// has it) the index does travel in ECX as retail has it - the block copy's clobbered ECX was what kept it on the stack -
+// but the component still arrives on the stack where retail keeps it in EBX, the frame stays 0x84 against retail's 0x88
+// and the length grows to 231 bytes (90); the component's EBX home is still decided by LTCG over the 0x1d0cf0 ->
+// 0x1d1260 -> 0x278f00 -> 0xb8540 cycle, whose bodies are in other files: BLOCKED-BY 0x278f00 and the 0xb8540/0xb7430
+// drafts.
+// MiniMax R (11-17): no new form, no lower score (65): the frame is still 0x84 against retail's 0x88, the index and
+// the component still arrive on the stack where retail keeps them in ecx and ebx, and the entry copy is still a
+// rep movsd where retail uses four movaps; the component's ebx home is decided over the whole
+// 0x1d0cf0 -> 0x1d1260 -> 0x278f00 -> 0xb8540 cycle, whose bodies are in other files (0x1d1260 is in
+// src/unknown_1d1260.cpp): BLOCKED-BY 0x278f00 and the 0xb8540/0xb7430 drafts.
+// MiniMax H (11-18): no new form, no lower score (65): the copy written as an assignment instead of a construction
+// (a default hkTransform and then `local = *transform`, which copies the four members one by one) gives 90 at 231
+// bytes, where the copy through hkTransform::set gave 77 at 237, so the member-wise copy does not pay for the frame
+// and the index; the frame is still 0x84 against retail's 0x88, the index and the component still arrive on the stack
+// where retail keeps them in ecx and ebx, and the entry copy is still a block copy where retail stores the four
+// members separately: BLOCKED-BY 0x1d1260 and 0x278f00, whose bodies are in other files.
 // score 65 (was 65): MiniMax R (11-15): no new form, no lower score; retail takes the transform in EAX, the index
 // in ECX and the component in EBX (frame 0x5c) where this build pushes the index and the component (frame 0x50), and
 // LTCG picks that split across the whole 0x1d0cf0 -> 0x1d1260 -> 0x278f00 -> 0xb8540 cycle, whose bodies are in other
@@ -1123,10 +1187,47 @@ void function_1d1540(s_havok_component *component);
 // 88 (230 B); set copy, slot pointer fetched before the transformed block 85 (228 B); set copy, slot, direct refetch 90
 // (231 B); constructor copy, body pointer, getter/direct refetch 85/85 (220 B). /Gd first pass: component EBX in every
 // m_fixed-first form, EDI in flag5-first forms; only EDI ever becomes a register argument here.
+// MiniMax D (11-17): no new form, no lower score (65): the copy of the transform is still retail's four
+// memberwise SSE stores against our block copy, and the component still arrives on the stack instead of in
+// the register retail uses for it, so our frame is four bytes smaller and our return still pops an
+// argument; the memberwise copy through the existing hkTransform setter (65 -> 90 here and 38 -> 40 in
+// 0x1d0c20) and the slot-hoist, direct-index and outer-scope inverse forms (85, 88, 90) were all worse and
+// were restored. The component's transport is set by the call cycle 0x1d0cf0 -> 0x1d1260 -> 0x1d1540 ->
+// 0x2da3f0/0x2da5d0, whose bodies are in other files.
+// M3 lane 6 r203: LEAD (see 0x1d5120's note, build/r203/lead-1d0cf0-d8.patch): this body with the copy through
+// hkTransform::set and one body pointer (`hkRigidBody *body = component->rigid_bodies[index].rigid_body;`) matches
+// once 0x1d5120 calls the matrix setter 0x1d0c20 and 0x1d0c20's definition is `inline`: the component then
+// arrives in EBX and the index in ECX. Not kept: matched 0x1d3fc0 then expands 0x1d0c20 and 0x1d5120 rises to 113.
+// M3 lane 12 r150 (fast with 0x1d0c20, 0x1d1b60 and 0x1d5120; control 65, 0x1d0c20 38, 0x1d5120 77): the 88 body (set copy,
+// body pointer, m_fixed first) re-measured 88 at 230 B, 0x1d0c20 40, 0x1d5120 73: line for line retail's except `push ebx;
+// mov ebx, [ebp + 8]` and `ret 4` for retail's EBX argument. On it, every declared order of the three parameters (definition,
+// the declaration in src/unknown_1d5120.cpp and both calls changed together) 88/88/88/88/88 (same code). Diagnostics on it
+// (none a keepable form; each restored): the flag5 test first 27 at 220 B (component arrives in EDI, 0x1d1b60 lost at 59);
+// 0x1d1540 called in place of 0x1d1260 88 (same code, so the callee's identity and its call cycle do not decide it); with
+// either caller's call removed 88 (the callers do not decide it); without the two component calls 95 (EDI argument);
+// without the inverse block 106 (EBX from the stack); no aligned locals at all 161 (EBX from the stack, the transform in
+// EBP); the transform unused 102 (index in EAX, component still EBX from the stack); the index unused 84 (EDI argument);
+// no else arm 138 / no second body lookup 77 at 220 B / no setter call in the fixed arm 92 (EDI argument each time); no
+// flag5 test 140, the inverse block replaced by a call 87, the else arm through a second lookup 88, an extra early
+// component test and call 111 (EBX from the stack each time); two more component calls in the fixed arm 63 (EDI argument,
+// the body pointer in EBX). In nine shapes where the component is the third callee-saved value handed out (EBX) it stays
+// on the stack, in seven where it is the second (EDI) it becomes a register argument; other matched functions do take an
+// EBX argument that is live across calls (0x1d1a20 in this file, 0x860b0 with an aligned frame and a copied second
+// argument), so the register itself is not barred. Left: what makes retail hand the component over in EBX with the body
+// pointer still in EDI. In retail this function is on the object code's call cycle (0x1d1260 -> 0x278f00 -> 0xb8540 ->
+// 0x109400 -> 0xe4c10 -> 0xe18d0 -> 0xb75a0 -> 0xb7430 -> 0x1c4a80 -> 0x1d3fc0 -> 0x1d0c20 -> here; 0x1d1540 reaches it
+// too through 0x1c39c0), and in this build the cycle is open because 0xb8540 and 0xb7430 are disabled bodies behind
+// empty stand-ins. Locate-only probe (plain check, every file restored): both bodies enabled and their stand-ins masked,
+// with the 88 body here: still 88 (same code), 0xb8540 and 0xb7430 match, and matched 0xe18d0, 0xe4c10, 0xb75a0, 0x1d3fc0
+// and 0x278f00 flip (33, 10, 73, 123, 185), as those two files' own notes say: the walk then enters the cycle at another
+// member than retail's. BLOCKED-BY the cycle's entry (0xb8540, 0xb7430 and 0xb7b40 enabled together, as 0xb8540's note
+// asks).
 // @retail 0x1d0cf0
 void havok_component_rigid_body_transform_set(long rigid_body_index, s_havok_component *component, hkTransform const *transform)
 {
-	hkTransform local = *transform;
+	hkTransform local;
+
+	local.set(*transform);
 	if (TEST_FIELD_BIT(component->transformed))
 	{
 		hkTransform inverse;
@@ -1134,8 +1235,8 @@ void havok_component_rigid_body_transform_set(long rigid_body_index, s_havok_com
 		inverse.transform_set_to_inverse(component->transform);
 		local.transform_compose_in_place(inverse);
 	}
-	s_havok_component_rigid_body const *slot = &component->rigid_bodies[rigid_body_index];
-	if (slot->rigid_body->m_fixed && TEST_FIELD_BIT(component->flag5))
+	hkRigidBody *body = component->rigid_bodies[rigid_body_index].rigid_body;
+	if (body->m_fixed && TEST_FIELD_BIT(component->flag5))
 	{
 		function_1d1260(component);
 		havok_component_rigid_body_get(rigid_body_index, component)->motion_transform_set(local);
@@ -1143,7 +1244,7 @@ void havok_component_rigid_body_transform_set(long rigid_body_index, s_havok_com
 	}
 	else
 	{
-		slot->rigid_body->motion_transform_set(local);
+		body->motion_transform_set(local);
 	}
 }
 
@@ -1158,75 +1259,28 @@ PRIVATE inline void component_matrix_frame(transform4x3f const *matrix, hkTransf
 	frame->m_translation = position;
 }
 
-// MiniMax A (11-12): no new form, no lower score (38); every difference is still the frame (0x50
-// against retail's 0x5c) and the callee's convention, which hands the component over in ebx where
-// this build pushes it; retail's own arguments here are the matrix in EAX, the index in ECX and the
-// component on the stack, taken into EBX, with a plain ret 4.
-// MiniMax S (11-11): no new form, no lower score (38): every difference is the frame (0x50 against retail's 0x5c) and the callee's convention, which hands the component over in ebx where this build pushes it.
-// MiniMax H (11-10): no new form, no lower score (38): every difference is the frame and the callee's
-// convention (retail keeps the component in EBX, ours pushes it), and that choice is made by LTCG over
-// the whole 0x1d0cf0 -> 0x1d1260 -> 0x278f00 -> 0xb8540 cycle, whose bodies are in other files:
-// BLOCKED-BY 0x278f00 and the 0xb8540/0xb7430 drafts.
-// MiniMax E (11-11): no new form, no lower score (38): the frame and the callee's convention are the only differences (retail keeps the component in EBX, ours pushes it); that choice is made by LTCG over the whole 0x1d0cf0 -> 0x1d1260 -> 0x278f00 cycle, whose bodies are in other files: BLOCKED-BY 0x278f00 and the 0xb8540/0xb7430 drafts.
-// MiniMax G (11-13): no new form, no lower score (38): retail's body is this body's twelve movss stores
-// and one movaps in the same order, with the frame's local at esp+0x20 and the 16-byte translation temp
-// at esp+0x10 (twelve bytes of slack below them), where this build has the local at esp+0x10 and the
-// temp at esp+0x00, so every store offset differs by 0x10; the frame's size follows from the same
-// convention that makes this build push the component and the index.
-// MiniMax G (11-13): no new form, no lower score (38): retail loads the component into EBX at the call
-// (mov ebx,[ebp+8]) after a push ebx in the prologue and passes the index in ECX, this build pushes the
-// component and the index; the frame 0x50 against retail's 0x5c follows from that alone, so this function
-// is BLOCKED-BY 0x1d0cf0's convention and needs no change of its own.
-// MiniMax I (11-14): no new form, no lower score (38): the frame is still 0x50 against retail's 0x5c and the component still travels on the stack where retail keeps it in EBX; that convention is chosen by LTCG across the 0x1d0cf0 -> 0x1d1260 -> 0x278f00 -> 0xb8540 cycle, whose bodies are in other files: BLOCKED-BY 0x278f00 and the 0xb8540/0xb7430 drafts.
-// MiniMax C (11-14): no new form, no lower score (38): retail's own argument order is (matrix, index,
-// component), the matrix in EAX and the index in ECX, while this build takes the index and the component on
-// the stack; the frame is still 0x50 against retail's 0x5c and every store offset follows from that, and
-// the convention is the one 0x1d0cf0's own list sets across the call cycle in other files.
-// MiniMax D (11-16): no new form, no lower score (38): the body is retail's twelve movss stores and one movaps;
-// what differs is the frame (0x50 against retail's 0x5c) and the component, which this build pushes where retail
-// hands it over in EBX - the same convention 0x1d0cf0 does not take here.
-// score 38 (was 38): MiniMax R (11-15): no new form, no lower score; the body is otherwise retail's instruction for
-// instruction, and the frame (0x50 against retail's 0x5c) and the component's travel (on the stack where retail keeps
-// it in EBX) follow 0x1d0cf0's convention, which is set across the call cycle in other files: BLOCKED-BY 0x1d0cf0.
-// score 38 (was 38): BLOCKED-BY 0x1d0cf0: retail passes it the component in EBX (loaded here from the
-// stack after `push ebx`); ours pushes the component, so the frame and every store offset differ. The
-// body is otherwise retail's instruction for instruction. Tried here: zero transform/translation/both
-// 64/61/84; rotation workspace/initialized workspace/initialized transform with workspace 78/106/107;
-// position input value 77; rotation input values 143; external matrix/component records 38/38;
-// complete frame set/initialization/library copy 81/71/71; translation memcpy 70; aligned forward/up
-// column values 49/49; defined ahead of 0x1d0cf0 38; native left/all/left-up/forward-left columns
-// 48/69/58/59; SIMD translation/rotation/all/left-plus-translation 38/69/69/48. Through 0x1d0cf0
-// (not kept): its retail body (vector copy, body pointer, m_fixed first) 40 (component stays on the
-// stack there); flag5 first 49; body fetched first 49/49; every form that makes the component a
-// register argument puts it in EDI, not EBX, and costs matched 0x1d1b60. Round 33: the shared
-// world-to-local transform step as a force-inline helper (also used by 0x1d0ee0, which stays matched)
-// 38, with 0x1d0cf0's retail body 40; that with a volatile read of 0x1d0cf0's component at the
-// 0x1d1540 call/the 0x1d1260 call/the second body fetch 40/40/40. Round 89: through the existing
-// component_matrix_frame converter 38 (same code, kept), with 0x1d0cf0's retail body 40.
-// Round 28 (lane G): retail's arguments here are (matrix, index, component) as in 0x1d0cf0; the
-// declaration order does not change the registers LTCG picks (0x1d0cf0 81 and this 38 either
-// way), so the source keeps its order. Every remaining difference follows 0x1d0cf0's convention.
-// Permuter (25 min on #1044 round 2, about 650 variants): only a volatile transform pointer with a
-// (short) index argument gave 34; not kept (volatile without a match, and the cast narrows the index).
 // @retail 0x1d0c20
 void havok_component_rigid_body_matrix_set(long rigid_body_index, s_havok_component *component, transform4x3f const *matrix)
 {
 	hkTransform transform;
+	/* read through its address: retail takes the component on the stack and loads it into EBX at the call */
+	s_havok_component *const *home = &component;
 
 	component_matrix_frame(matrix, &transform);
-	havok_component_rigid_body_transform_set(rigid_body_index, component, &transform);
+	(*home)->rigid_body_transform_set(rigid_body_index, &transform);
 }
 
+/* a member: every retail caller sets up the component (ESI) last, as for a member whose `this` comes first */
 // @retail 0x1d1010
-void havok_component_rigid_body_linear_velocity_change(long rigid_body_index, s_havok_component *component, vector3f const *change)
+void s_havok_component::rigid_body_linear_velocity_change(long rigid_body_index, vector3f const *change)
 {
 	vector3f velocity;
 
-	rigid_body_linear_velocity_get(component, rigid_body_index, &velocity);
+	rigid_body_linear_velocity_get(this, rigid_body_index, &velocity);
 	velocity.i += change->i;
 	velocity.j += change->j;
 	velocity.k += change->k;
-	havok_component_rigid_body_linear_velocity_set(rigid_body_index, component, &velocity);
+	havok_component_rigid_body_linear_velocity_set(rigid_body_index, this, &velocity);
 }
 
 // @retail 0x1d1160
@@ -1234,7 +1288,7 @@ void havok_component_rigid_body_point_impulse_apply(long rigid_body_index, s_hav
 {
 	if (TEST_FIELD_BIT(component->flag1))
 	{
-		havok_component_rigid_body_linear_velocity_change(rigid_body_index, component, velocity);
+		component->rigid_body_linear_velocity_change(rigid_body_index, velocity);
 	}
 	else
 	{
@@ -1245,7 +1299,10 @@ void havok_component_rigid_body_point_impulse_apply(long rigid_body_index, s_hav
 		__m128 mass4;
 
 		havok_from_vector3d(&havok_point, (vector3f const *)point);
-		havok_from_vector3d(&impulse, velocity);
+		/* the change bound by reference: callers then count it as written through (0x1c4c50 reloads
+		   its loop counter, kept beside the change, after this call) */
+		vector3f const &change = *velocity;
+		havok_from_vector3d(&impulse, &change);
 		mass = rigid_body->m_motion->getMass();
 		mass4 = _mm_set_ss(mass);
 		impulse.m_quad = _mm_mul_ps(_mm_shuffle_ps(mass4, mass4, 0), impulse.m_quad);
@@ -1631,79 +1688,37 @@ PRIVATE __forceinline real component_scalar_magnitude(real value)
 
 #define COMPONENT_SCALAR_PIN(value, lower, upper) ((value) < (lower) ? (lower) : (value) > (upper) ? (upper) : (value))
 
-PRIVATE __forceinline real component_acceleration_scale(bool scale_by_mass, real mass, real target, real acceleration, real exponent)
+PRIVATE __forceinline real component_acceleration_scale(real target, real acceleration, real exponent)
 {
 	real result;
 	if (exponent > 0.001f)
 		result = (real)pow(component_scalar_magnitude(target), exponent) * acceleration;
 	else
 		result = acceleration;
-	if (scale_by_mass && mass > 0.001f)
-		result /= mass;
 	return result;
 }
 
-PRIVATE __forceinline real const &component_time_step()
+PRIVATE __forceinline real component_time_step()
 {
 	return g_510c54->rate;
 }
 
-// score 26 (was 26): earlier 43; Acceleration XMM0/memory timestep prefix and stop-test schedule still differ;
-// negative-target guard 50; stopping branch first 106; step predicate first 26 (kept, plain 26);
-// negative guard with step predicate 32; independent/eager stop decisions 129/124;
-// explicit fraction branches 43; velocity input/output lifetime 219.
-// acceleration/timestep registers and stop scheduling remain; direct stopping decision 106;
-// conditional/stopping-first results, stopping ticks, squared speed, limit magnitude, normalized speed
-// and captured step decision 26 each. Original body retained.
-// acceleration/timestep allocation remains; assigned correction and positive clamp 26;
-// nonpositive/all assigned clamps 45; shared velocity clamp 148; shared bounds 148 (449/450 bytes).
-// acceleration register, memory timestep multiply and stop-test schedule differ.
-// Ordinary acceleration/magnitude/time inline contracts and paired forms 26;
-// completed clamp before ratio 82; accelerated candidate default 114.
-// the time step is still loaded before its product; retail multiplies from memory
-// and keeps the step's address. Step on the left of both products 26; direct field reads 26;
-// one-expression step 26; address-taken target 26; step pointer first 142; direct reads with the
-// stopping test first 43; product inside the scale helper 26; per-arm mass step 135.
-// acceleration/timestep allocation and stopping schedule remain.
-// Combined forced/stopping step-first, distance-first, eager distance, conditional result,
-// named decision and stopping guard 106 each; merged default/return scaling 140/110.
-// isolated mass return 113; threshold-first return 121; returned
-// selection/nested return/power selection 113 each; direct/default/assigned magnitude
-// results with mass return 113/127/113. XMM0 prefix improves; memory timestep still differs.
-// acceleration/timestep allocation and stopping order remain.
-// Mass eligibility early scale/mass-first 164/166, late 26/120; selected divisor early/late 143/114;
-// early eligibility with selected normalization scale/mass-first 164/166. Original helper retained.
-// Round 15: stop distance tested before the step 43 (retail's test order, zero register rotated);
-// the same with the step on the right of both products 43; time-step reference declared first 142,
-// with the stop-first test 142; time step copied into a value local 99 (acceleration in xmm0 as
-// retail, but the step stays in a register instead of the memory multiply).
-// Round 115 (lane 6, fast): the stop-first test with the stop ticks and tick distance named 43; the time
-// step bound inside the scale helper between the exponent result and the mass division, the helper
-// returning the step 31 (the time-step global is then loaded before the mass test, still loaded before
-// its product); the helper scaling its own acceleration parameter 132 (the acceleration load hoisted);
-// the step as a value local at function scope 147 (479 bytes); `(velocity * delta_time)` as the first
-// factor of the stop distance 26. One-file LTCG harness screens (exact here, ~45 forms): every product
-// operand order, either test order, value/reference/pointer/struct-pointer reads of the step and the
-// stop distance's groupings give the load-first products; an intervening float store (to a file global
-// or through `ratio`) never folds the step either, and `(void)&local` changes nothing.
-// Lead (harness diagnostics): the product's operand order follows where the step's value is first defined.
-// A step value read before the exponent test and used only in the step product gives retail's in-place
-// `mulss xmm0, [mem]` with the scaled value in xmm0, but it is spilled across the power call (`mulss xmm0,
-// [esp+8]`, 160, 490 bytes); read after the exponent result 50; a constant multiplier also puts the scaled
-// value in xmm0. Retail loads the global right at the product, so its step read must rank earlier in another way.
-// Round 140 (c1C): retail's three extra instructions are only the memory operands: `mulss xmm0,[eax+4]` then
-// `add eax,4` (the step's address kept) and `movaps xmm7,xmm4; mulss xmm7,[eax]`; no statement is missing. Same
-// code (26, 470 bytes) for: product operands swapped, the step as a `real const *` local, the step read as
-// `g_510c54->rate` at the first product with the reference bound after it, the stop distance in a helper taking
-// the step by reference. Both products through a helper taking `&g_510c54->rate` 138 (462 bytes).
-// Permuter (25 min on #1044 round 2, about 730 variants): nothing below its own baseline (23 in its render).
+/* one tick of a component's speed toward a target position: the acceleration (scaled by a power of the distance
+   and, when asked, divided by the mass) is applied until the stopping distance is reached, after which the speed
+   follows sqrt(2 a d); returns the change in speed pinned to one tick's acceleration and stores |velocity / limit|
+   in *ratio */
+// The tick length is read at each use, once in each arm of the mass test and again for the stop distance: retail
+// forms the rate's address in both arms and keeps it (`mulss xmm0, [eax + 4]`, `add eax, 4`, later `[eax]`).
 // @retail 0x1d2280
 real function_1d2280(bool allow_reverse, bool scale_by_mass, real mass, real target, real acceleration,
 	real velocity, real limit, real position, real exponent, bool force_acceleration, real *ratio)
 {
-	real scaled_acceleration = component_acceleration_scale(scale_by_mass, mass, target, acceleration, exponent);
-	real const &delta_time = component_time_step();
-	real step = delta_time * scaled_acceleration;
+	real scaled_acceleration = component_acceleration_scale(target, acceleration, exponent);
+	real step;
+	if (scale_by_mass && mass > 0.001f)
+		step = scaled_acceleration / mass * component_time_step();
+	else
+		step = scaled_acceleration * component_time_step();
 	real magnitude = component_scalar_magnitude(step);
 	target -= position;
 	real next_velocity;
@@ -1713,8 +1728,8 @@ real function_1d2280(bool allow_reverse, bool scale_by_mass, real mass, real tar
 			next_velocity = velocity + step;
 		else
 		{
-			real stop_distance = (velocity / step + 1.0f) * (delta_time * velocity) * 0.5f;
-			if (target > step && target > stop_distance)
+			real stop_distance = (velocity / step + 1.0f) * (velocity * component_time_step()) * 0.5f;
+			if (target > stop_distance && target > step)
 				next_velocity = velocity + step;
 			else if (target < 0.0f)
 				next_velocity = velocity;
@@ -2389,11 +2404,14 @@ PRIVATE __forceinline real component_surface_length(vector3f const *v)
     return (real)sqrt(v->i * v->i + v->j * v->j + v->k * v->k);
 }
 
-PRIVATE __forceinline void component_surface_property_set(hkEntity *entity, long value)
+/* the word is copied before the search: function_1d87b0 then keeps its zero in edi
+   across the erase, as retail does (byte match; the parameter used directly keeps it in ebx) */
+PRIVATE __forceinline void component_surface_property_set(hkEntity *entity, s_havok_property_word property)
 {
+    s_havok_property_word word = property;
     if (havok_entity_property_exists(entity, HAVOK_PROPERTY_2003))
         entity->entity_property_erase(HAVOK_PROPERTY_2003);
-    entity->entity_property_put(HAVOK_PROPERTY_2003, s_havok_property_word(value));
+    entity->entity_property_put(HAVOK_PROPERTY_2003, word);
 }
 
 /* clears a vector; function_1d87b0 stores through this inline function:
@@ -2403,227 +2421,6 @@ PRIVATE __forceinline void component_surface_vector_clear(hkVector4 *vector)
 {
     vector->m_quad = _mm_setzero_ps();
 }
-// MiniMax R (11-16): no new form, no lower score (91): the whole remaining difference is the velocity
-// normalisation, where retail hoists the velocity's j and k into xmm2/xmm3 ahead of the length branch and
-// scales them in place, and the shared header helper (not mine to change) does not; forms tried here: the
-// shared normaliser of unknown_0259d0.h for the velocity 175, the components in named locals after the
-// normalisation 99, the velocity copied before the normalisation 211.
-// MiniMax H (11-12): no new form, no lower score (91): the whole difference is the velocity normalisation,
-// where retail keeps j and k in xmm2/xmm3 across the length branch and scales them in place while this build
-// reloads all three components in each arm and keeps the scale in the destination; the final set's component
-// order (speed*v.i, v.j*speed, v.k*speed against speed*v.i, speed*v.j, speed*v.k) compiles to the same bytes,
-// and the permuter (--fast, 33 tries in 287 s) left the baseline best at 87 differing instructions.
-// MiniMax S (11-11): no new form, no lower score (91): retail keeps the velocity's j and k in registers across the normalization branch and scales them in place, while this build reloads all three components in each arm and keeps the scale in the destination.
-// MiniMax I (11-10): no new form, no lower score (91); the speed block still converts the material count
-// into xmm4 where retail converts it into xmm1 and divides by it, retail still copies the x product into
-// xmm4 and scales the velocity's j and k in place with the values live across the branch where ours
-// reloads all three components per arm and keeps the scale in the destination.
-// MiniMax R (11-10): no lower score; retail multiplies the velocity's j and k in place with the raw values live in
-// registers across the branch, ours keeps the scale in the destination and reloads the components; forms: the components
-// as scalars assigned in both arms 90, the j and k read before the branch and scaled in place 154, the same read before the
-// length 128, the scale in a named local 128, the i scaled in the vector with the j and k as scalars 90, the length reused
-// 137, the components in a separate vector 136, the shared scaler with the components read before the branch 91.
-// MiniMax C (11-01): no lower score; the hoisted speed products and the velocity scaled with the mixed order give the same code.
-// MiniMax E (11-11): no new form, no lower score (91): the aligned frame agrees and the contact loop and the normal block are retail's; what is left is the normal's hoisting around the x87 length computation, inside the inlined header helper component_surface_length, whose header is not mine.
-// MiniMax S (11-16): score 91 (was 91): no new form; the aligned frame 0x34 agrees and the contact loop and the
-// normal block are retail's, but the velocity normalisation still scales the j and k components from memory
-// where retail reloads them into xmm2 and xmm3 ahead of the branch and scales them in place, and the i component
-// still ends up in xmm1 where retail keeps it in xmm4; reading the three components into locals ahead of the
-// branch moves the material loop's accumulation order instead (159), so the body stands.
-// score 91 (was 91): aligned frame 0x34 agrees; the contact loop and the normal block are retail's.
-// Left: velocity j/k loaded before its length test (retail reloads them into xmm2/xmm3 ahead of the
-// branch and scales them in place, i through a copy of the inverse; ours copies the inverse for all
-// three), the speed products the same way (retail scales j, k in place), and the property value 0 kept
-// in EDI across the erase. At 109 the contact loop's normal sums took xmm4/xmm1/xmm3 (retail
-// xmm3/xmm2/xmm4) and the normal block copied the inverse for all three (retail keeps it in xmm1 and
-// scales j, k in place).
-// Tried: velocity sums as running sum plus material vector 131 kept; speed sum declared before the
-// velocity 127 kept; normal scaled j, k, i 109 kept (k, j, i 110; i, k, j 121; j, i, k 124; k, i, j 122;
-// all in place 109); velocity scaled j, k, i as well 109; inlined property setter passing the value as
-// the 0x1cf3b0 setter does 216; shared dot input order 137; consistent inverse-first/inverse-last
-// products 137/137; dot with either product form 137/137; mode snapshot 192; snapshot plus dot 192;
-// sample default before matched query 208; complete contact input/normal sum/both 220/267/463; complete
-// velocity sum 283; symmetric scaled components, separate speed product, material count after store and
-// corrected-boundary speed-first each 137; fallback-first 150; separate normal/velocity/both
-// normalization inputs 443/232/478; native flag byte, signed index, both fields, native bit, bit/index,
-// Boolean bit, Boolean bit/index and readonly native contacts all 137; corrected-boundary compound sums
-// 137; plain axis accumulation 184; byte material count 451; unsigned other count 137; corrected-boundary
-// final shared scale 214; existing squared-length normal/sample/both/velocity/normal-velocity/
-// sample-velocity/all boundaries 109 each; shared self-dot at all magnitudes 109; shared normal/velocity
-// length 123; shared inverse 162; both 168; outer sample vector 109; vector plus length/inverse/both
-// 123/162/168; all with one scan ordinal 168; setter taking the property word by value 173 (the zero
-// goes to EBX before the search, retail EDI); velocity through the existing normalize3d 109; one vector
-// local for both sums 109; compound velocity scale 109; normal declared first 113;
-// normal/velocity reciprocal identity 138/170, both 184; early normal/velocity/both length zero 109 each;
-// reciprocals and lengths 184, with early speed sum 392; successive normal/velocity sum workspace 109,
-// with shared length/inverse/both 115/109/123, the same with a persistent sample 109/115/109/123; native
-// contact/material/both add boundaries 157/162/210; reversed complete inputs 157/162/210; existing vector
-// assignment at contact/material sums 144/114; complete normal/velocity/final scaled-product staging, all
-// seven subsets, 109 each; staged outputs through the existing vector setters 127; magnitude pointer inline
-// and vector-reference forced/ordinary inline 109/109/109; vector-value forced/ordinary inline 490/490;
-// scalar-value forced/ordinary inline 193/193; scalar-reference input 109; shared assignment at
-// normal/velocity/both normalization 127/109/127; shared scale there 127/109/127; fallback assignment 355;
-// normal plus fallback assignment 355. Round 89: retail's velocity j/k loads are hoisted ahead of the
-// length (both arms need them in registers) where ours folds them into `inverse * [j]` inside the branch;
-// its three inline property updates look like inlined copies of the matched 0x1cf3b0 setter (out of line
-// on the cold no-material path). The existing 0x1cf3b0 setter at every site 355 (not inlined), with an
-// `inline` declaration 436 (the cold call inlined too); velocity normalised into a separate direction vector
-// with a struct/per-field copy in the else arm 204/149; plain `inline` property helper 109; typed surface
-// velocity field 109 (kept, same code).
-// Round 93 (lane 8): the contact sum through vector3f_add(&contact->normal, &normal, &normal) and the
-// normal scaled through vector3f_scale(&normal, 1 / length, &normal) 109 -> 91 (kept, with the velocity's
-// hand-written length/scale block as normalize3d(&velocity), the same code); either alone 157/127. On
-// 109: velocity scale through vector3f_scale or `*=` 109/109; normal `*=` 127; the normal inverse declared
-// before the loop 109; one inverse shared by both blocks 162 (1454 bytes; velocity's three loads hoisted
-// like retail's j/k, but i too), with velocity and speed declared at the top as well 162; inverse or
-// inverse plus speed declared after velocity 109/109; speed declared before the velocity loop 109;
-// both sums through vector3f_add 210, plus helper scales 205/139 (the velocity length sums i first);
-// velocity sum and scale through helpers 157. On 91: velocity sum through vector3f_add either order
-// 396/396 (1426 bytes), with normalize3d or vector3f_scale 139/139; the result scaled into velocity then
-// set 159; velocity declared at the top 407; speed summed and averaged in one `speed` local 138 (the
-// speed products all in place), with velocity declared before it 142; velocity declared before
-// speed_sum 95; both 413. Round 131 (lane 4) on 91: the setter taking the property word by value
-// 155 (1467 bytes; the zero goes to EBX before the search, retail EDI), by const reference 155;
-// speed computed before the velocity normalization 430 (1403 bytes); one setter call in the
-// no-contact arm with a conditional value 267 (1371 bytes); the contact test inverted 207 (1498
-// bytes). The matched normal block shows the shape retail's velocity block needs (i scaled through
-// a copy of the inverse, j and k in place in registers loaded before the branch).
-// Round 134 (m3 lane 4) on 91: the inline property setter building its property word before the search
-// (`s_havok_property_word word(value);` first) 155 at 1467 bytes: the three setter sites then are
-// retail's exactly (`xor edi, edi` before the search, `push edi` after the erase, shared tail), but with
-// the velocity block still 5 bytes long the loop padding shifts; worth retrying once the velocity block
-// fits. The velocity normalized through the normal block's length local and vector3f_scale 179; the
-// existing normalize_inline 175 (x87 order k, i, j); a normalized copy of the velocity (diagnostic) 211
-// (1474 bytes); compound `+=` velocity sums 97. All restored.
-// Round 37 (lane 10, fast): retail's velocity scale and its speed scale both read as (s * i, j * s,
-// k * s); no existing helper has that order. The velocity through the existing normalize_inline 175
-// (its length order differs, first difference +0x2d5); through the function's `length` local and
-// vector3f_scale like the normal block 179; the inline setter passing its value through its address
-// (`*(s_havok_property_word const *)&value`, as the out-of-line setter does) 163 (1467 bytes); the speed
-// sum before the velocity sums 91 (same code);
-// the result written through `body->unknown30` with no pointer local 99.
-// Round 464: success-boundary velocity/speed/other-contact default subsets
-// 339/192/305/284/412/337/411; velocity and speed at material admission with
-// late other-contact zero 411. Original default lifetimes and helpers restored.
-// Round 60 (lane 16): a compile-only screen reproduces our velocity block exactly; over ~60 forms (four
-// loop-sum forms, normalize3d / own length + vector3f_scale / an inverse shared with the normal block,
-// three product orders, three else arms, three length expressions, declaration order, scaled set) only
-// the shared inverse hoists the velocity loads, and then all three (retail: j and k only). LTCG: the
-// setter building its word first 155 (aligned 25 -> 22: only the velocity block and loop padding
-// remain); the shared inverse with an own velocity length 199 (the normal block changes from +0x53),
-// with the word-first setter 192; vector3f_add velocity sums + shared inverse + word-first setter 404,
-// with the length as sqrt(dot3f) 404.
-// Round 14 (lane 17, fast): the length kept from normalize3d in a named local 91; the speed products'
-// operand order (v * s for all three, s * v for all three) 91/91; the material count cast to real 91;
-// the result pointer declared before the normalization 263 (1403 bytes). Diagnostics (written-out
-// normalization, not kept): the scale as (s * i, j * s, k * s) 91 (identical code: operand order is
-// not the lever), the length summed k, j, i with the scale k, j, i 99. Retail loads the velocity's j and
-// k into xmm3/xmm2 at the length's x87 loads and uses those same values in both arms (in-place scale,
-// unscaled else), reloading only i; ours reloads all three in each arm.
-// Round 319: Native speed/velocity/normal-output role names, subsets 1/2/4/3/5/6/7 91/91/91/91/91/91/91; all with enclosing output declaration 91. Original names, declarations and body restored.
-// DL240: Property word before lookup paired with native direction/final movement/early speed
-// ownership, masks 1/2/3/4/5/6/7: 223/160/191/424/300/417/279; direction setter plus movement 186
-// at retail length. All regress. Original helper and body restored; early velocity j/k loads,
-// speed products and property zero remain.
-// DL242: Complete direction memcpy before normalization 211; library constant-vector
-// normal/fallback/velocity copy subsets 1..7 all 91. Original copy, normalizer, helper and body
-// restored; early velocity j/k and property-zero residence remain.
-// DL245: Aligned frame 0x34 agrees; early velocity j/k loads, speed products and property-zero residence remain. Native velocity scalar sums with original/direct defaults and setter/aggregate publication 258/233/342/249; with property value constructed first 259/247/351/249. All regress and disturb the previously matching prefix. Original accumulators, normalizer, property helper and complete body restored.
-// DL248 (reduced): Shared completed normalization result, complete scale products and private complete
-// root result, masks 1/2/3/4/5/6/7 [91, 91, 91, 91, 91, 91, 91]; all with shared squared magnitude 91.
-// Shared native input captures, mutable/const and completed/staged graphs [223, 223, 223, 223]. Aligned
-// frame 0x34 agrees; early velocity j/k loads, speed products and property-zero residence remain. NOT
-// kept: Completed-result and product forms tie 91; native input captures regress to 223 and increase
-// length; shared-user scores worsen, and the private root form breaks matched 0x1d06c0. Every target
-// and shared-helper body is restored. Original executable source restored.
-// P293: Existing property completion: absent-early/present-two-arm/absent-two-arm, then each with
-// native word before lookup, present-early and present-early word: 100/99/100/155/155/155/99/155.
-// Original complete body and helpers restored; no qualifying gain.
-// DL251: Existing normalize/scale declaration boundaries and private-property inline; ordinary
-// annotations tie, automatic annotations lose matched users and are NOT kept:
-// 91/91/91/91/247/247/366/430.
-// Original complete source restored; no eligible gain.
-// B389: Complete final-speed factor/numerator/denominator nodes, masks 1/2/4/3/6/5/7,
-// then original speed with division in place: 91/91/278/91/99/88/99/91. NOT kept: factor plus
-// denominator gains only three and only together; original body restored, early velocity j/k and zero homes remain.
-// c1B (statement walk, no logic difference found: every test, field, constant and store order agrees with
-// retail; the whole gap is the velocity block and the property-zero register): scalar velocity components
-// after the length (vj/vk, vi, or all three, assigned in both arms or scaled in place) preload the loads
-// like retail but keep copies and rename the registers, and they change the first contact loop's normal
-// sum (addss xmm4, [contact]) as well: 359/326/376/359 with the old setter (1454 bytes), 281/371/275/281/
-// 275 with the setter building its word first (1454 bytes, the three setter sites then agree); only j/k
-// scalars with velocity.i scaled in memory 159/153 (1467-1470 bytes). Not kept.
-// Permuter (25 min on #1044 round 3, about 1050 variants): nothing below its own baseline (87 in its render).
-// P437: Fixed actual contact bound/normal magnitude/final speed, fixed/read-only contact
-// and surface receivers, and fixed body-index input: 91 each. NOT kept: early velocity j/k
-// and property-zero residence unchanged; original entire body and all helpers restored.
-// P457: material-table/material-count/other-contact/ordinal role names 91/91/91/91;
-// wide/byte duplicate result 91/91; unique-result complement 91; entry duplicate
-// workspace 91. NOT kept: no eligible gain; original complete body and all helpers restored;
-// early velocity j/k loads and property-zero residence still differ.
-// P468: Duplicate-search exhaustion ordinal instead of found flag, long/dword/int/
-// unsigned-int/short/word/byte/signed-char: 377/379/377/379/425/425/425/425.
-// NOT kept: all regress and disturb the matching contact prefix; original complete
-// body, normalizer, shared helpers and property updates restored.
-// P478 m3: Standard material find, complete velocity/contact-normal transforms,
-// normal/fallback/sample/velocity coordinate copies and ordered contact-dot reduction:
-// 353/209/428/449/376/136/242/731. NOT kept: no native velocity or zero-home repair;
-// original helpers and complete body restored, early velocity j/k and property-zero residence remain.
-// P480 m3: Actual material const/mutable/end/ordered/consume cursors, native unsigned
-// ordinal, second-contact cursor and traversal-owned sample: 219/219/219/219/227/93/320/219.
-// NOT kept: no velocity j/k or property-zero repair; original full body and helpers restored.
-// P483: Actual normal-initial/fallback/velocity-initial memmove boundaries, seven
-// subsets then complete graph with failed sample: 440/374/235/441/463/413/463/450. NOT kept: native early
-// velocity j/k and property-zero residence not recovered; original whole body
-// and shared helpers restored.
-// P486: Shared normalizer tiny/success returns, complete result and failure-first completion:
-// 91/91/91/91; alias-conditioned scaler input/publication, then tiny/result pairs:
-// 477/645/477/477. NOT kept: no early velocity-load or property-zero repair;
-// original whole body, normalizer and scaler restored.
-// P491: Existing shared magnitude at normal/sample/both, original and inline contracts,
-// both forced and shared behind the existing length boundary: 91/91/91/91/91/91/91/91.
-// NOT kept: no early velocity j/k or property-zero repair; original complete body,
-// private magnitude helper and declarations restored.
-// P503: Actual material table signed-short/dword storage and bounded word/dword cardinality, independent then
-// paired: 300/91/419/166/430/354/419/166. NOT kept: Unsigned table alone ties 91; other forms regress to
-// 300/419/166/430/354/419/166, disturb the exact contact prefix and grow away from native length. Native early
-// velocity j/k loads and property-zero EDI remain absent. Original complete executable body restored.
-// P510: Bounded-table count then single-occurrence search, forward/reverse and found/direct admission:
-// 368/368/486/486/523/523/585/585. NOT kept: every form regresses, disturbs the agreeing prefix and
-// grows to 1486/1518/1547/1598 versus 1454 bytes. Original full body, headers and helpers restored.
-// P512: Complete branch/conditional weighted-speed producers, positive/negative admission:
-// 430/430/284/284/430/430/284/284. Output-transport diagnostics 99/159/159/159/180/177/159/178 (old scaled-setter reference excluded).
-// NOT kept: all regress; native early velocity j/k and property-zero residence remain. Original
-// full body, setter call, helpers and arithmetic restored.
-// P514: Existing unit-weight additive helper at contact/velocity/both, opposite contact/
-// velocity/both and the two mixed pairs: 91/139/139/91/139/139/139/139. NOT kept: no early velocity
-// j/k or property-zero repair; all shared helpers and original complete body restored.
-// P517: Actual material-sample available/missing result domains bool/byte/short/long at the original
-// query/fallback boundary; 91/91/91/91/91/91/91/91.
-// NOT kept: no exact or qualifying native-shape gain; original executable body restored.
-// P527: Existing dot/scaler complete scalar field-lvalue identities first/second/input/output/
-// first-second/first-input/second-input/all: 91/91/91/91/91/91/91/91. NOT kept: no native early
-// velocity j/k or property-zero repair; original shared headers and complete body restored.
-// P530: Plain condition-first while traversals for first contact/second contact/
-// material samples, seven subsets, then duplicate search alone:
-// 91/91/91/91/91/91/91/91. NOT kept: no early velocity j/k or
-// property-zero repair; original indexed loops and complete body restored.
-// P533: Real velocity-axis traversal on the retained shared-add/normalizer graph,
-// long/dword/short/word then output/input/paired-count/paired-end cursors:
-// 139/139/296/296/283/283/383/225. NOT kept: native early j/k loads and property-zero
-// residence not recovered; original complete body and all shared helpers restored.
-// P540: Complete scalar-SSE velocity/speed accumulation, output products and weighted speed, 257/375/268/292/454/309/355/436.
-// NOT kept: larger frame and loss of the exact sample provider; original complete source restored.
-// P551: Complete backward normal-initial/normal-fallback/velocity-initial/sample-fallback
-// object transfers, then corresponding uninitialized transfers: 438/376/232/136/449/376/242/136.
-// NOT kept: no native early velocity j/k or property-zero recovery;
-// original full body, normalizer, property helpers and headers restored.
-// P563: Shared then private magnitude reductions; real/default, real/explicit, double/default, double/explicit at each boundary:
-// 142/169/142/169/400/442/400/442. NOT kept: native early velocity j/k loads and property-zero residence remain; original helper, header and full body restored.
-// P578: Scalar memcpy at contact bound/first and second signed body indices/contact flags/
-// surface ordinal/material word/separate speed-property flags/each array receiver:
-// 91/91/91/91/91/113/91/304. NOT kept: no native early velocity j/k or property-zero equality; original
-// complete body, shared helpers, inputs and all observations restored.
 // @retail 0x1d87b0
 void __stdcall function_1d87b0(s_havok_component_rigid_body *body, long body_index, s_havok_component *component)
 {
@@ -2682,27 +2479,27 @@ void __stdcall function_1d87b0(s_havok_component_rigid_body *body, long body_ind
         vector3f local_c7c2ff;
         if (!function_181db0(materials[i], &local_c7c2ff))
             local_c7c2ff = *g_4687a4;
-        velocity.i = velocity.i + local_c7c2ff.i;
-        velocity.j = velocity.j + local_c7c2ff.j;
-        velocity.k = velocity.k + local_c7c2ff.k;
+        vector3f_add(&velocity, &local_c7c2ff, &velocity);
         speed_sum += component_surface_length(&local_c7c2ff);
     }
     normalize3d(&velocity);
-    real speed = ((bool)((component->unknown04 >> 18) & 1) ? 1.0f : 2.5f) * speed_sum / material_count;
+    vector3f const *scaled = vector3f_scale(&velocity,
+        ((bool)((component->unknown04 >> 18) & 1) ? 1.0f : 2.5f) * speed_sum / material_count,
+        &velocity);
     hkVector4 *result = &body->unknown30;
-    result->set(speed * velocity.i, velocity.j * speed, velocity.k * speed);
+    result->set(scaled->i, scaled->j, scaled->k);
     if (other_contacts == 0)
     {
         body->unknown44 = 1;
         if ((bool)((component->unknown04 >> 18) & 1))
-            component_surface_property_set((hkEntity *)body->rigid_body, 0);
+            component_surface_property_set((hkEntity *)body->rigid_body, s_havok_property_word(0));
         else
-            component_surface_property_set((hkEntity *)body->rigid_body, (long)result);
+            component_surface_property_set((hkEntity *)body->rigid_body, s_havok_property_word((long)result));
     }
     else
     {
         body->unknown44 = 2;
-        component_surface_property_set((hkEntity *)body->rigid_body, 0);
+        component_surface_property_set((hkEntity *)body->rigid_body, s_havok_property_word(0));
     }
 }
 
@@ -3081,152 +2878,7 @@ PRIVATE __forceinline bool velocity_limit_length(vector3f *v, real maximum)
     return limited;
 }
 
-// score 2 (was 7): the time step and gravity are read into their own locals before the change vector
-// (found by the permuter, round 2 of #1044); that gives retail's [data + offset] at the five rigid-body
-// reads, where the product written inline or as one local keeps [offset + data] (7). What is left: the
-// 0x1d1010 call copies the component to ESI before the index to ECX, where retail copies the index
-// first. The entry saves came from this function's own double-typed scale: with a
-// named double here, any image holding 0x2056e0's double cap or unknown_0350e0.cpp pins the saves at
-// entry. Round 17: both caps through the existing scale_vector_by_double 50; real scales 77 (folds the
-// last multiply); quotient per component 77; the two-caller cap helper with the quotient as
-// scale_vector_by_double's argument 7 (kept), with a named double scale 50; operator[] reads at the
-// first two sites 7; negated change product 7; existing keyframed helper at both/the last test 151/29.
-// Round 31: a compile-only build of this file reproduces the [offset + data] order; it turns to
-// retail's [data + offset] at all sites only without the inline kind test at the loop head (or with
-// the kind test as the out-of-line keyframed method); pre-loop code, the last block, loop/index forms,
-// inline test helpers and a short index (no strength reduction) never flip it. Real trials: keyframed
-// method/free wrapper at the first test 156/156; separate inline linear/angular getters 128; while
-// loop 7; a body pointer for the test and the velocity read 152.
-// Round 33: keyframed method marked inline at both tests, as member or free wrapper, 7/7 (same
-// code); forceinline at both/the last test 7/7 (0x2273d0 and 0x1c4b00 lose); the matched siblings'
-// index declared before the loop 7. Compile-only screens: the order turns to retail's only when the
-// loop head reads the array's size field before the first rigid body; getter parameter order, a
-// member function with `this`, direct data[] reads and index names never move it.
-// Earlier rounds (the full image then pushed ebx/ebp/esi at entry):
-// Earlier: Frame 0x30 agrees; admission save staging and paired fixed/zero velocity homes remain.
-// staggered register saves and paired velocity homes differ;
-// marked linear/angular/both getters 200/197/274; earlier angular norm 146; keyframe query 167 (fast base 135).
-// Force-inline linear/angular/both getter declarations 175 each; initialized linear/angular outputs 199 each;
-// initialized pair 219; initialized pair with getter declarations 219; live external array receiver 175
-// (plain scores; reduced preview 135). Staggered saves and paired getter allocation still differ.
-// Staggered saves and paired velocity homes remain; reversed getter
-// order 178; linear norm before angular read 176; angular read/norm before linear read 186;
-// native simulation result 180; post-update body receiver 187 (plain). Opening body retained.
-// staggered saves and paired velocity homes remain;
-// linear / angular / both component loops 175/175/175; horizontal initialization 173;
-// linear / angular / both loops with horizontal initialization 173/173/175;
-// direct component pointers 183 (plain; original double products and component order retained).
-// Round 358: Paired named magnitudes 135; direct shared scale outputs 175; compound clamp components 135;
-// original-order real accumulations 128 reduced, 168 plain; nested post-update guards 135 (control 135). Keep
-// the seven-point full-image accumulation gain at retail length; frame 0x30, staggered saves and paired
-// getter homes remain.
-// Round 224: Iteration norm/vector/both declarations 128/128/128; inverse velocity/gravity lexical
-// homes 128/128; complete immutable norms 133; chained horizontal stores 130; joint homes/norms/chain
-// 135 (fast control 128, full 168). Save staging and paired fixed/zero homes remain.
-// Round 323 (reduced control 128): common norm 139; common scale 128; real limit
-// literals 128; common norm/scale 139; norm/limits 139; scale/limits 128; all 139;
-// all with body-index name 139. Full-image save staging and paired getter homes remain.
-// Round 71: the full image keeps the three saves at entry only when src/unknown_0350e0.cpp is linked in
-// (any reduced image without it sinks them as retail does); float numerators 100.0f/50.0f give retail's
-// fdivr dword 168 (tie); direct array / pointer-to-array rigid body reads 128f; index declared before the
-// loop at function/block top 128f (address order stays [offset + data], retail [data + offset]).
-// Round 137: active-query bool/byte/short/long on nested admission 168,168,168,168;
-// on guarded exit 168,168,168,168 (controlled reduced scores).
-// Round 332 (reduced control 128): active/notification/impulse inline boundaries and
-// all their combinations 128 each; state/change inline boundaries 132/678. All restored.
-// Joint active/notification/impulse inline boundaries plain 168/677; restored.
-// Round 345 (controlled preview 168): complete linear/angular/both squared terms
-// 173/168/173; iteration terms/paired first sums/immutable terms/shared terms/shared first sums
-// 173/173/173/173/173. Full-image save staging and getter homes remain.
-// Round 152: Shared angular inline/force/out-of-line declarations 168/168/168; shared angular call with those contracts 177/177/236; shared pair with angular force/inline 238/238. Forced forms lose a matched caller; all declarations and body restored.
-// Round 147: admission mask 161; state masks 135; both masks 194; vertical product 168;
-// admission/product 161; state/product 135; both/product 194; guarded type mask 168; state zero
-// tests 135. Keep both native state zero tests; every other form restored.
-// Round 197: Readonly private linear/angular/both getter inputs 135 each; native signed-int
-// ordinal alone/with each input pair 135 each; readonly pair with common double scale 135.
-// Original native state-zero graph, helpers and ordinal restored.
-// Round 201: Private linear/angular/both per-use body receivers 135/135/196; readonly pair 135;
-// mixed per-use/readonly receivers 135/135; fixed-first pair 151 and per-use fixed-first pair 202
-// (both fixed-first forms lose matched users). Original helpers and body restored; frame/save homes remain.
-// Round 63: kept the loop's bit-2 test as TEST_FIELD_BIT(flag2) (retail's shr/test) 135 -> 114 and the
-// float numerators 100.0f/50.0f (retail's fdivr dword, aligned -2) 114; the first bit-2 test as the
-// bitfield too (retail's form there as well) 168, alone 174, while the entry saves are staged
-// differently (reduced image with both: aligned 37). Retail reloads g_4687a4 after the linear copy's
-// stores, as if its address were taken somewhere; ours never takes it. The change vector as a brace
-// initializer 114; its zeros chained 114. Round 103 (fast, reduced 92): nested entry tests 92; the
-// kind test as an empty then-arm 92; the type mask as (1 << 1) 92; the flag test as !(x & 4) 92; the
-// change's k component first 99. No function of the linked file is on this function's direct call chain
-// in our image, and its frame-aligning callees align themselves, so the entry staging is not a callee's
-// stack-alignment request.
-// Round 150 (reduced scores marked f): both velocities through one helper on one body pointer, the
-// matched 0x1cefb0's own sequence (retail's single body read, the flag in DL and the zero-vector
-// reload on the fixed path) with the first bit-2 test as TEST_FIELD_BIT 50 (7f; kept, 0x1cefb0 uses
-// the helper and still matches; the flag as a local at both tests 158f and loses 0x1cefb0); the entry tests as two early returns 50; loop index
-// declared at block top as 0x1d1c10 7f; preincrement 7f; count local 160f; const component 7f;
-// direct data[i] reads at the first site/all sites 7f/10f; a body pointer after the state update 7f.
-// Retail's call graph from here holds 25 functions and no cycle.
-// Round 195: Native final vector outputs linear/angular/both [241, 244, 314]; paired result before
-// receiver 314; native component-set output linear/angular/both [241, 230, 205]; paired early component
-// result 205. Original private getters restored; staged saves and fixed/zero homes remain.
-// Round 29 (controlled full-image scores; reduced body 7): existing vector constructor 50;
-// two-use change pointer 50; reversed velocity declarations 50; guarded do-while 53;
-// reversed loop comparison 52; preincrement 50; outer-block index 50; per-iteration body index 50.
-// Original body restored; entry saves, five address forms and the final argument moves remain.
-// Round 71 (reduced scores): 0x1d1010 declared (component, index, change) with its callers 5f (retail's
-// ECX-then-ESI setup at the call) but 0x1d1010 itself then reads [data + index] (1; callers in
-// unknown_206090.cpp and unknown_1c25a0.cpp were held this round); with an array pointer in the
-// velocity helper, 0x1d1010 still 1; array pointer at all five / the three late reads 10f/10f;
-// separate component-first velocity helpers 128f. The address order stays [index + data].
-// Round 383: retained pre-clamp body/owner handle/native repeated array receivers 190/190/53;
-// body+owner/body+array/owner+array/all/all with plain while 193/189/190/192/192 (controlled
-// preview 50). Original body, paired getter, observation graph and all interfaces restored.
-// Round 244: Paired-getter graph with shared scale linear/angular/both 50/50/50; common scale workspace
-// alone/with linear/angular/both 50/50/50/50; shared pair and single admission exit 50. Staged saves, five
-// address orders and final call moves remain; original source restored.
-// Round 183: target entry inline/noinline 50/50; state-update inline alone/with entry
-// inline/noinline 50/50/50; state-update noinline alone/with entry inline/noinline 50/50/50.
-// Paired getter unchanged; all contracts restored.
-// Round 47: array operator[] at all five/first-only/late-three sites 10/7/10; array reference for the
-// bound/all reads 7/10; size reference 7; shared data pointer 171; final call scope 7. Original body restored.
-// Round 37 (lane 10): the final call's setup needs 0x1d1010 as (component, index, change) (7 -> 5 in round
-// 15, not kept: 0x1d24a0 920 -> 966), whose call lines include contributor function 0xe0ef0 (BLOCKED-BY
-// 0xe0ef0). The [offset + data] order never flips in the full build when the loop shrinks: without the
-// angular cap 333 (492 bytes), without the head kind test 171 (653), without the last change block 185
-// (600), without the pre-loop impulse block 227 (628), without the cap and the last block 425 (410); all
-// keep [offset + data] (the reduced-harness size lead does not carry over). Plain compile-only builds keep
-// it for direct data[i] reads and an explicit `data + i * 0x60` at all five sites as well. Candidate forms:
-// the index declared before the change vector 7; the velocity pair declared before the head kind test 7;
-// `angular, linear` declared in that order 7; the entry tests as one early return 7; the velocities through
-// the existing out-of-line linear/angular getters 274 (551 bytes, calls kept; the head read then turns to
-// [data + offset]).
-// Round 15 (m3 lane 2): 0x1d1010 declared (component, index, change), as every retail call sets the
-// component register last, 7 -> 5, but 0x1d24a0 920 -> 966 (and 0x1d1010 then needs 0x1d09d0's array-pointer
-// getter form): not kept (coordinator). On 5: kind tests through an inline rigid-body method wrapping the
-// virtual call 13; direct data[i] reads at all five sites 8; separate linear/angular inline getters 139;
-// named cap results 5; index declared before the change vector 5; one body pointer for the head test
-// and the velocity read 152. Compile-only: the order turns to
-// retail's only without the head kind test or without the capped velocity block (or with only one capped
-// velocity), so it follows the loop's size, not a spelling; 256 combinations of declaration, index,
-// increment, direct-read and initializer forms and unused locals never flip it.
-// Round 117 (fast; the matched 0x1d1c10 loop gives retail's [data + offset] with the same getter):
-// the head kind code in a named local 7; a rigid-body local for the head test 8; the velocity pair
-// declared with the change vector 7; the 0xbba20 call before the change vector 22; the index named
-// rigid_body_index as in the siblings 7.
-// Round 66: reversed subscript at all five reads 10; data+index and index+data pointer reads 10 each;
-// direct data reads at the first two 7, the late three 10, the late kind/fixed pair 7; explicit array
-// operator calls 10; one shared element reference 156 (680 bytes). Opening body restored.
-// Round 3 of #1044, score 2 unchanged: the only difference is the order of the two register copies before
-// the call to 0x1d1010 (ours `mov esi, edi; mov ecx, ebp`, retail `mov ecx, ebp; mov esi, edi`). It is
-// decided by the DECLARED parameter order of 0x1d1010 alone: ours emits the setup last-to-first of
-// (index, component, change); with the declaration, definition and this call swapped to
-// (component, index, change) this function MATCHES (and 0x1d1160, which calls it, stays MATCH) but 0x1d1010
-// itself drops to 1 (`[edi + eax + 0x40]` for retail's `[eax + edi + 0x40]`), and its callers in other
-// files would need the same swap, so not kept (no register-copy evidence for the order, round 15 saw
-// 0x1d24a0 920 -> 966). Source-only forms that leave the signature alone, all unchanged at 2: the call
-// inside a nested `if (!m_fixed)`, a `long index = i` copy, a change-vector pointer local, `&*component`,
-// preincrement, a `while` with a trailing `i++`, and a force-inline wrapper with swapped parameters.
-// On the swapped form, 0x1d1010 with the rigid body read directly from `data[index]` and the velocity
-// copy inline is still 1.
+/* caps each rigid body's velocities and adds one step of gravity to the simulating ones */
 // @retail 0x1ced00
 void function_1ced00(s_havok_component *component)
 {
@@ -3258,7 +2910,7 @@ void function_1ced00(s_havok_component *component)
                 !TEST_FIELD_BIT(component->flag2) &&
                 havok_component_rigid_body_get(i, component)->m_motion->kind_code() != 6 &&
                 !havok_component_rigid_body_get(i, component)->m_fixed)
-                havok_component_rigid_body_linear_velocity_change(i, component, &change);
+                component->rigid_body_linear_velocity_change(i, &change);
         }
     }
 }
@@ -3288,67 +2940,6 @@ struct s_component_frame_map
 
 byte *__fastcall function_30c170(hkWorld *world);
 
-// score 15 (was 173), checked together with 0x1d83e0 and its caller 0x1d77d0 (alone, or without the
-// caller, the reduced image gives another convention: 344). 0x1d83e0 MATCHES, so the call registers
-// (component EAX, index EDX, matrix ESI, two stack words) and the frame agree. The node_b word is now
-// read inside the `pair->node_b != NONE` test (the guard compares the short, the sign extension and its
-// slot store come after it, in EAX as in retail): 173 -> 15, and the whole second half matches. What is
-// left is the first equal-node arm only (frame_a, columns 0-2): ours hoists the zero stores of the
-// columns' fourth words (and in column 0 the k store) ahead of the i/j stores, and loads k,j,i where
-// retail loads k,i,j and stores i,j,k,w; the identical copy in the frame_b arm and this arm's
-// translation already match. The same helper call gives retail's order in the second half, so only this
-// block's scheduling differs.
-// Round 1 (c2A) tried, on the 15 form: operand order `pair->node_a != first->node` 16; arms swapped
-// (equal arm first) 74; per-column loop with k,i,j locals 15 (same code); columns and translation
-// as direct set() calls 324; const reference to the pair 15; one source pointer (&matrix or the pair)
-// feeding a single converter call 546; node_a read after the first link 281; node_a assigned inside a
-// NONE guard like node_b 311; first link before the count 214; relative/matrix declared once at
-// function scope 15; node_b initialized to NONE (kept, same code) 15.
-// Round 90 tried: the equal arm copied into a local matrix first 352 (changes the frame); the pair
-// pointer through a local in that arm 173; node_b declared after index_b 173; node_b read after the
-// index search 308.
-// Tried: body getters 206; first count after lookup 205 (below gate), both 275; node streams 336;
-// streams with getters 336; count names 206; search names 206; transformed name 206; entry phase
-// transforms 301; equal-node arm first 248; second selector word 226; promoted first nodes 290; entry
-// matrix 206; entry relative transform 206; fallback first 206; first mapped byte 299; second mapped
-// byte 213; first node at use 338; second node at use 226; loop-scoped child counters 206; late first
-// link 370; late second 309; array accessor 206; mapped-index names 206; second count after lookup
-// 224; reused first body 206; word first mapped index 220; word second mapped index 212; array header
-// pointer 336; per-phase model pointers 209; reduced search operand order first/second/both
-// 346/346/346; frame-test operands first/second/both 346/346/346; first mapped-index result 345, with
-// search operands 345 (control 346; one-point reductions excluded); existing frame converter with
-// matrix/output/both references 206/206/206; direct translation, with matrix/output/both references
-// and actual output return 367/367/367/367/367; output-first converter, with matrix reference,
-// output pointer return, and output-first return 206/206/206/206; split rotation/translation,
-// output-first split, split return and output-first split return 206/206/206/206; shared sequential
-// body index/count/first-link workspaces 299/208/302; index+count/index+link/count+link/all/all with
-// child ordinal 217/213/302/300/300; consistent requested-node snapshots first/second/both
-// 367/254/400; count fields at every use first/second/both 316/337/358; corresponding
-// snapshot/bound pairs and all 369/369/419; index through if/else 313; a body-link table local 209;
-// the child search as a while with the compound test 206 (same code); the second index assigned in
-// plain statements (no embedded assignment, same code, kept) 206; the child counter declared first 208.
-// Round 241: native requested-node shorts first/second/both 338/226/354; independent
-// readonly model snapshots first/second 221/321; both snapshots with first/second/both
-// shorts 267/325/283. Original frame, body and protected relative-call contract restored.
-// First link before count first/second/both 205/224/275; loop link locals first/second 206/206;
-// converter position declared first 206; translation read before rotations 254; converter force-inline 206 (plain).
-// Round 33: Native transform-value converter input, with pointer/reference output, output order
-// and actual output-address return combinations: 321/321/321/321/321/321/321/321. Original converter/body restored.
-// Round 233: Call-free native body records first/second/both, then each with
-// readonly first links, both with first-link/count order and both refinements:
-// 317/203/332/317/203/332/374/374. Original records, output reloads and protected call tuple restored.
-// Round 182: first/second/both actual link references 206/206/206; native body
-// record references confined to count/node searches, alone/with either/both links
-// and mutable body records, 332/332/332/332/332. Original records and body restored.
-// Round 89 (resolved by the 0x1d83e0 match): retail loads the component into EAX before each 0x1d83e0
-// call and 0x1d83e0 reads it from EAX at entry.
-// Round 3 of #1044, score 15 unchanged: in retail's frame_a equal arm (and its non-equal twin) the zero is
-// rematerialised after the k store of column 0 and the w stores come last in each column; ours stores
-// w first in columns 1 and 2 (the frame_b arm, where the zero is already live in XMM0, keeps retail's
-// order with the same helper), so the cause is the zero constant being defined inside this arm, not
-// the column order. Tried this round, all worse or the same: the equal arm through a local `hkTransform *`
-// 15; the pair parameter non-const 344; `&pair->frame_a` held in a local pointer from the top of the
-// function 298.
 // @retail 0x1d7ef0
 void function_1d7ef0(hkTransform *frame_a, s_havok_component *component,
     s_component_frame_owner *owner, s_component_frame_map const *mapping, hkTransform *frame_b,
@@ -3486,9 +3077,31 @@ struct s_1cf531
  word field_2 : 4;
 };
 
-// score 27 (was 27): the friction magnitude takes another dead slot (retail shares the friction pointer's
-// spill slot), the rigid-body element is formed offset-first in retail (data + offset, ours offset + data),
-// retail loads the vector's y early and stores it after z, and the scratch registers rotate from there.
+// score 2 (was 11): The corrected vector spills to 0x40 and reloads from that slot in the final mulps. Retail
+// uses the saved impulse slot at 0x30.
+// MiniMax H (11-20): no new form, no lower score (2): the corrected vector still spills to 0x40 where retail keeps it in
+// the argument vector's own slot (0x30). The corrected vector copied into the argument vector before the scale call
+// measures 23 and the final product in its own temporary 65, so it stays a plain temporary.
+// MiniMax C (11-20): no new form, no lower score (2): retail stores the corrected vector into local_13's slot at 0x30 and folds its reload into the final mulps while this build stores it at 0x40 and reloads it there; the in-place form measures 23 and the store can only be written as an hkVector4 temporary, which the header does not allow here.
+// MiniMax G (11-19): no new form, no lower score (2): only the corrected vector's spill slot differs (retail stores it to
+// local_13's slot at 0x30 and folds its reload into the final mulps, this build stores it to 0x40 and reloads it there);
+// the correction in place in local_13 measures 23 (the store goes to 0x30 but the reload after 0x183dc0 is a separate
+// movaps, never folded), the correction as a named hkVector4 and the correction declared earlier both give the same 2,
+// the final product's operands swapped 19, and a plain correction sharing local_13's slot grows the frame to 0x64 (94).
+// MiniMax B (11-20): no new form, no lower score (2): the corrected vector still spills to 0x40 and the final
+// mulps folds that slot, where retail keeps the corrected vector in the argument vector's own slot (0x30) and
+// folds its reload. The cause is now pinned: in retail the copy of local_7, the corrected vector and the scaled
+// vector all live in the one slot at 0x30, so the argument vector is corrected in place and MSVC folds the
+// reload of that slot into the mulps; in this build the in-place form (23, and 19 with the operands swapped)
+// makes MSVC reload the vector right after the get_inverse_scale call instead, because the argument's address
+// escapes and the x87 store of the scale factor may then alias it. A plain __m128 for the corrected vector folds
+// the way retail does but takes its own slot (94 with a named argument, 93 with a materialized temporary whose
+// slot MSVC does not share with the plain one), and the copy-propagation spelling (94) grows the frame. The two
+// remaining differences are the spill address and the folded operand address.
+// Earlier score 2 (was 11): only the corrected vector's spill differs: retail stores it to local_13's slot (0x30) and
+// folds its reload into the final `mulps`, ours stores it to 0x40. (Earlier first lines: the friction magnitude in
+// another dead slot, the element formed offset-first in retail, retail's y loaded early and stored after z; the
+// round 139 forms below fixed the first and the last.)
 // Tried: the element through the array's operator[] 27; the vector through _mm_setr_ps or _mm_set_ps 104;
 // the magnitude in a second local for the finiteness result 27; the bits read as long 27; the magnitude
 // renamed either side of the other locals 27/27; the finiteness test through a by-value bit helper 25 (the
@@ -3510,6 +3123,134 @@ struct s_1cf531
 // declared late: frame grows to 0x64+. Element as `data + index`, pointer arithmetic on bytes, or a long index
 // local: 27 (same code).
 // Permuter (25 min on #1044 round 2, about 3100 variants): nothing below 27.
+// b13D (11-17) walk against retail, fast build on r846: no logic difference (fields, jcc senses, constants, the three
+// vcalls and callees agree; 905 bytes). Kept: the rigid-body type test read from data[index] before the element pointer
+// is formed (retail 0x1cf715 reads [eax+edx+0x44] with eax = data, then 0x1cf719 adds), 27 to 11; it fixes the element
+// order named in the first lines and the register rotation after it. Not kept: the finiteness test through a copy of
+// the by-value helper that src/unknown_0a0190.cpp and src/unknown_14b560.cpp each keep privately (a third copy would be
+// a twin) puts the magnitude in the friction pointer's slot as retail does (0x1cf61e, esp+0x18): 9 with the read above.
+// Still differ (9 with the helper): y (retail loads it at 0x1cf738, stores it at 0x1cf759 after z and the 0.6 load at
+// 0x1cf751) and the corrected vector (retail 0x1cf86a stores it to esp+0x30 and 0x1cf890 folds it; ours esp+0x40).
+// Tried on this base: corrected in place in the impulse 30 (908 bytes, the load is a separate movaps ahead of
+// 0x1cf87a); early copy as an __m128 snapshot with the impulse declared late 99 (frame 0x64); impulse as an inline temp
+// 98; the vector through _mm_setr_ps or _mm_set_ps 99; component stores in x, z, y order, y or x/y/z in locals,
+// havok_from_vector3d 9 (same code, the scheduler orders the loads); the element's data pointer in a local 25 (old
+// base).
+// M3 lane 1 r117 (fast, base 11): corrected in place in local_13 re-measured 32 (908 B, the reload after 0x183dc0 a
+// separate movaps); that with the final scale through a pointer helper 32; local_13 or corrected renamed to sort
+// first/last 11/11/11/11 (the spill slot ignores names); the friction magnitude renamed magnitude/value/sorting
+// first/last 11/11/11/11 (slot 0x14 unchanged); a separate final impulse vector 101 (frame 0x64), with the copy and
+// corrected in an inner block 100; the subtraction reading the scaled vector with no copy 101 (frame 0x64).
+// M3 lane 2 r100 (a one-file LTCG harness of this file with src/unknown_277b80.cpp, src/unknown_1d8dd0.cpp and
+// src/unknown_183da0.cpp gives the full build's 11 exactly): corrected in place in local_13 re-measured 24 (the store
+// goes to retail's 0x30, but the final product reads local_13 with its own movaps after 0x183dc0, never folded); on
+// that form the final product reading local_13 through a const reference 24, through a const pointer 24, local_13
+// copied with hkVector4's operator= 24; with the by-value finiteness test (as the private copies in
+// src/unknown_0a0190.cpp and src/unknown_14b560.cpp) 22; the by-value test alone re-measured 9; local_7 written
+// through m_quad.m128_f32[0..3] in place of set() 11 (same code), with the by-value test 9. Retail's fold of the
+// final operand marks it as a spill reload of a temp packed into local_13's slot, not a read of local_13.
+// M3 lane 9 r139 (fast): 1-7 dead initialised locals 11 each, with the by-value test 9 each (no symbol-count tie).
+// Kept: the surface vector through a `vector3f` and the file's two converters (vector3d_from_havok, then
+// havok_from_vector3d) with the finiteness test through the shared by-value helper: 11 -> 2 (y now loaded early
+// into xmm1 and stored after z, the magnitude in the friction pointer's 0x18 slot); without the helper 28 (the zero
+// and 1.0 constants swap xmm1/xmm2); through the top's x/z/y converter into a real[3] or vector3f 2/2. On that
+// base: corrected in place in local_13 23 (908 B, its reload after the scale call is a separate movaps, never
+// folded); through new hkVector4 subMul4/mul4 members 23, through file-local forceinline helpers taking
+// `hkVector4 &` 23, the final scale alone through mul4 23 (all the in-place code); corrected as a named hkVector4 2
+// (same code); local_13 by `local_13 = local_7;` 2, copy-initialised from local_7 124/124 (932 B); a 1500 s
+// permuter run (608 tries) none below 2.
+// Impulse snapshot aggregate 2; separate final aggregate 94; read-only snapshot and final aggregates 94;
+// immutable correction 2; immutable square, projection and correction 2; correction declared before
+// the length test 2; impulse and velocity declarations with the surface 7; named scaled SIMD product 2.
+// Projected velocity vector named before subtraction 2, Intrinsic broadcast of the final scale 7, Intrinsic
+// broadcasts of projection and final scale 16, Intrinsic broadcasts of all three scalar scales 87, Initialize
+// corrected register from the saved impulse before subtracting 2, Velocity and normalization workspace ends at
+// correction 2, Newton product named separately from the reciprocal-length correction 2, Final scale splatted in
+// its own statement 2, Corrected vector and final scale in one intrinsic expression 7, Corrected vector formed at
+// the final product with the original scale splat 50. NOT kept: The projection names, velocity scope and split
+// splat leave both spill operands unchanged. The intrinsic broadcasts preserve the extent at higher scores.
+// Forming the correction at the final product extends the body to 915 bytes.
+// M3 lane 12 r180 (h2m fast, 2): local_14 declared before local_13 2, on its own line first 2 (same code); the copy
+// into local_13 after the velocity call 62; the subtraction reading local_7 instead of the copy 57 (915 B, frame
+// 0x64); local_13 declared and copied ahead of the length test 8.
+// M3 lane 12 r181 (h2m fast, 2): the copy as an __m128 value with local_13 written only by the final product, with
+// the correction named 94, in place in that value 94, local_13 declared just before the final product 94 (all frame
+// 0x64: the value and local_13 never share a slot); local_13 corrected in place and read back into a named __m128
+// for the final product 29; in place with the factor through _mm_load_ss 28; the factor through _mm_load_ss alone
+// 23 (907 B). Diagnostic: the final product into local_7 and local_7 passed (local_13 no longer address-taken) 100
+// either way, the subtraction then moves after 0x183dc0 and the copy gets its own slot.
+// M3 lane 4 r255 (h2m fast, 2): corrected in place in local_13 with the final product `local_13 * splat` 19 (908 B; the
+// store goes to retail's 0x30 and only the last product differs), on it a named splat first/last 23/19, the factor
+// splatted in place first/last 23/19, splat first unnamed 23; the splat through `__m128 &` bound to the factor 6 or a
+// named splat read through `__m128 const &` 6 (both 905 B: only the hoisted local_13 load differs); local_13's value or
+// local_13 through a const reference 23/23; corrected also stored into local_13 ahead of the scale call 30 (910 B);
+// local_13 copied back into an `__m128` for the final product 29 (910 B). Compile-only (CL without /GL, /FAs; it gives
+// this build's frame exactly: local_7 -64, local_13 -48, two temps and corrected -32, local_14 -16): an address-taken
+// local is never folded into `mulps` (a read of local_13 not just written is a separate load too), and it never shares
+// its slot with a temp unless it is block-scoped (a block-local final vector shares with the spilled local_18); corrected
+// declared ahead of local_13, after it, or in the outer block, and local_14 declared first: corrected stays at -32. A
+// block-local copy (also via operator=) is forwarded from local_7 and never stored. Reading: retail's 0x30 is written by
+// the copy, the correction and the final vector and folded once, so its folded read is a non-address-taken value packed
+// with the address-taken final vector; no spelling here gives that packing.
+// M3 lane 1 r164 (h2m fast, 2): the frame packing: local_13 is address-taken, so it interferes with every
+// value live across a call in its scope (the copy, the corrected vector across the scale call), and the corrected
+// vector joins the newest free 16-byte slot (the 0x40 temps). Forms: local_13 corrected in place with the final in an
+// inner block 93 (910 B; local_13 is then forwarded and the subtraction sinks past the scale call); the copy as an
+// in-place __m128 with the final in an inner block 93 (the copy is forwarded from local_7); a separate copy with the
+// final declared after the scale call 94 (copy forwarded, the final interferes with everything in its block); the copy
+// as an in-place __m128, the direction normalized in place in local_7 and the final in an inner block 61 (915 B: the
+// final then shares the copy's home, as in retail, but the subtraction sinks past the scale call); that with the speed
+// splat written into the subtraction 37 (905 B, the speed load sinks too). Lead: retail's 0x30 group is one register
+// value with four references (copy spill, reload, corrected spill, folded reload) plus a block-local final; nothing
+// found keeps the subtraction ahead of the scale call without an address-taken operand.
+// M3 lane 14 r153 (fast screen, 2): the impulse bound as `hkVector4 &impulse = local_13` and corrected in place through
+// it, with a separate final vector passed to the call: 89 (905 B; the subtraction stays ahead of the scale call and the
+// final product folds the 0x30 reload as retail, but the final takes a new slot); that final in an inner block 90 (the
+// copy is then forwarded from local_7, frame 0x44); that with the direction normalized in place in local_7 (no local_18)
+// 7 (905 B: copy, corrected and the folded reload all at 0x30; left: the copy store sits after `push ebx` where retail
+// stores it before the vtable load, and the block-local final takes 0x40, retail 0x30); the same without the reference
+// 61 (the subtraction sinks past the scale call). On the 7 form: the final in local_13 itself through the reference,
+// passed to the call, 23 (908 B: the copy store moves to retail's place, the reload is no longer folded); the final
+// initialised from the impulse, the reference declared at the copy, the final as a splat then an in-place product, the
+// final passed through a const reference: 7 each (same code); the copy in a block ending at the subtraction with the
+// corrected value an `__m128` declared outside it 61, without the reference 61. Reading: the final (2 references) is
+// packed after the rsqrt temporary (3) and joins that temporary's 0x40 slot; the copy store keeps retail's place only
+// when the copy's address reaches a call, and the fold only when it does not.
+// M3 lane 4 r260 (h2m fast, 2; body unchanged): the frame packer's counts on lane 14's 7 form (impulse by reference,
+// direction normalized in place, block-local final): the impulse has four references and makes the 0x30 slot, the rsqrt
+// temporary three and makes 0x40, the final two, so it joins the newest slot it does not interfere with, 0x40. The final
+// lands in 0x30 only with exactly four references (diagnostics: a second in-place product and call on it give five and it
+// joins local_7's 0x20, 53 at 932 B; the final passed as both arguments, or to two calls, three and still 0x40; bare
+// address expressions add none). On the 7 form, all 7 with the same code: the final as the by-value result of a
+// file-local inline; the final set to the splat and then multiplied in place; the final copied from the impulse by
+// member or by operator= and scaled in place; the final by an aggregate initialiser; the final passed through a const
+// reference declared ahead of its store; one component zeroed ahead of the product. Diagnostic: the scale getter as a
+// function the link can see keeps the corrected vector in XMM2 across the call and takes the result in XMM0 (34), so
+// retail's getter is outside the link's view as it is here and retail's reload is a real one. Compile-only: a read of a
+// vector whose address reaches a call is never a memory operand of `mulps` (with or without the x87 store between), a
+// read of one only bound by reference is. So retail's folded 0x30 read is of an object whose address reaches no call,
+// and the final vector shares its slot; what gives the final four packing references with one store and one `lea`
+// emitted is not found.
+// M3 lane 4 r261 (fast screen, 2): the frame packer's order for the 16-byte objects: local_7 (7 references), local_13
+// (4), the rsqrt temporary (3), then the 2-reference objects, each joining the newest slot it does not interfere with;
+// the named corrected vector interferes with local_13 and joins the temporaries' 0x40. Forms: the final scale through
+// the file's existing component_bounds_splat with corrected named 2 (same code); with the correction unnamed inside
+// the final product 2 (same code: the spilled temporary also joins 0x40); the copy as a separate `__m128` or a
+// non-address-taken hkVector4 with local_13 written only by the final product, at the block top or in an inner block,
+// 94/94/94/94 (910 B, the copy forwarded from local_7); those four with the direction normalized in place in local_7,
+// the correction named or unnamed, 62 each of six (915 B, the subtraction sinks past the scale call); re-measured:
+// corrected in place in local_13 with `splat * local_13` 23 (908 B), with the splat bound through `__m128 &` 5 (905 B,
+// the local_13 load hoisted above the fstp). All restored.
+// M3 lane 15 r147 (fast screen, 2; the 7 form re-measured 7): on the 7 form, the final declared first in the
+// length-test block and written only at the end 8 (frame 0x64, the final takes a new 0x60 slot); the final product
+// named outside the final's block, the block holding only the store and the call 7 (same code); local_13 declared
+// with local_7 in the outer block 7; local_14 declared ahead of local_13 7. On the kept body: the copy written through
+// a reference to local_13 with the corrected vector a value 2 (same code). All restored.
+// M3 lane 2 r152 (H2M_FAST, 2): the contact point named once as `hkVector4 const &point` for both calls 2; the
+// direction as an hkVector4 object 2; the velocity product as an hkVector4 object 2; the velocity local_14 in a block
+// that ends after the speed is taken 2 (all the same code); lane 14's 7 form with that velocity block 7 (905 B: the
+// block-local final then joins the freed velocity slot 0x50 in place of 0x40, so it takes the newest slot free of
+// interference, and 0x30 needs every newer slot busy while the final is live). All restored.
 // @retail 0x1cf520
 void function_1cf520(s_1cf520 *arg_1, c_1cf520 *arg_0, bool arg_2, bool arg_3, long arg_4, long arg_5)
 {
@@ -3524,7 +3265,7 @@ void function_1cf520(s_1cf520 *arg_1, c_1cf520 *arg_0, bool arg_2, bool arg_3, l
  real local_3 = 1.0f > body->m_motion->getMass()
   ? 1.0f : body->m_motion->getMass();
  real local_4 = *(real *)local_1 >= 0.0f ? *(real *)local_1 : 0.0f - *(real *)local_1;
- if ((*(dword *)&local_4 & 0x7f800000) == 0x7f800000) local_4 = 0.0f;
+ if (!function_x41b793(local_4)) local_4 = 0.0f;
  arg_1->field_38 = local_4 / local_3;
  if (arg_3)
   vector3f_scale(&arg_1->field_28, -1.0f, &arg_1->field_28);
@@ -3537,11 +3278,13 @@ void function_1cf520(s_1cf520 *arg_1, c_1cf520 *arg_0, bool arg_2, bool arg_3, l
  }
  if (!arg_2 && (arg_1->field_44 & 0x20))
  {
-  s_havok_component_rigid_body *local_6 = &local_2->rigid_bodies.data[arg_1->field_45];
-  if (local_6->unknown44 == 2 && !TEST_FIELD_BIT(local_2->flag18))
+  if (local_2->rigid_bodies.data[arg_1->field_45].unknown44 == 2 && !TEST_FIELD_BIT(local_2->flag18))
   {
+   s_havok_component_rigid_body *local_6 = &local_2->rigid_bodies.data[arg_1->field_45];
    hkVector4 local_7;
-   local_7.set(local_6->unknown30(0), local_6->unknown30(1), local_6->unknown30(2));
+   vector3f surface;
+ vector3d_from_havok(&surface, &local_6->unknown30);
+ havok_from_vector3d(&local_7, &surface);
    hkRigidBody *local_9 = local_6->rigid_body;
    __m128 scale = _mm_set_ss(0.6f);
    local_7.m_quad = _mm_mul_ps(_mm_shuffle_ps(scale, scale, 0), local_7.m_quad);

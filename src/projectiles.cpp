@@ -18,6 +18,7 @@ detonation. */
 #include "sound_sources.h"
 #include "impacts.h"
 #include "bit_vector.h"
+#include "object_dispatch.h"
 #include <math.h>
 #include <string.h>
 
@@ -391,6 +392,8 @@ bool function_fa580(real speed, point3f const *origin, point3f const *target, ve
 // "the axis first" order) and is reverted, so the body stands.
 // MiniMax A (11-12): no new form, no lower score (3): the three differences are still the flag OR and its store around the fld st(0) and the axis.i load that retail makes after it; the angle declared after the flag store measures 10 and the axis through a pointer local measures 3 with the same code, so the body stands.
 /* the rotation a spinning projectile makes each tick */
+// Matched in a full build with stand-in SDK headers (was 3): the flag is set and cleared through a pointer to the
+// flags word taken at the top (as in function_fd3c0), so the axis loads wait for the flag store as in retail.
 // MiniMax R (11-16): no new form, no lower score (3): the flag OR and its store still straddle the angle duplicate the other way round and the first axis load still comes before the OR here and after it there; moving the flag against the axis and the trigonometry gives 32 each way.
 // MiniMax A (11-14): no new form, no lower score (3): only the rotating flag's OR and store and the first axis load
 // are in the other order; the frame, the length and every other instruction agree.
@@ -484,10 +487,21 @@ bool function_fa580(real speed, point3f const *origin, point3f const *target, ve
 // angle duplicate and then the axis copy with the trigonometry, so the only difference left is where the flag's OR and store sit
 // around the angle duplicate; the axis is copied through the shared normalizer's pointer, which pins its memory home, and the flag
 // store follows that copy instead of the source order of the statements.
+// MiniMax I (11-17): no new form, no lower score.
+// MiniMax D (11-17): no new form, no lower score (3): retail still holds the rotating flag's or and store together before the
+// angle's duplicate and loads the axis's first component after them, where this build loads that component between the flag's
+// read and its store; the copy's position in the source does not decide it (before the flag store measures 32, between the sine
+// and the cosine is the same three) and a permuter run over the body found nothing below the three.
+// MiniMax E (11-17): no new form, no lower score (3): re-measured, the three differences left are the schedule around the angle
+// duplicate: retail does the rotating flag's OR and its store together before `fld st(0)` and loads the axis's first component
+// after them, while this build loads that component between the flag's read and its store and sinks the store below the
+// duplicate; where the axis copy stands in the source does not decide it (before the flag store measures 32, between the sine
+// and the cosine is the same three), and the shared normalizer's own callers pin that helper.
 // @retail 0xfbd40
 void function_fbd40(long projectile_index)
 {
 	s_projectile *projectile = PROJECTILE_GET(projectile_index);
+	dword *flags = (dword *)&projectile->flags;
 	vector3f axis = projectile->angular_velocity;
 	real speed = projectile_normalize(&axis);
 
@@ -495,14 +509,14 @@ void function_fbd40(long projectile_index)
 	{
 		real angle = speed * g_510c54->rate;
 
-		projectile->flags.rotating = true;
+		*flags |= 1;
 		projectile->rotation_axis = axis;
 		projectile->rotation_sine = (real)sin(angle);
 		projectile->rotation_cosine = (real)cos(angle);
 	}
 	else
 	{
-		projectile->flags.rotating = false;
+		*flags &= ~1;
 		projectile->rotation_sine = 0.0f;
 		projectile->rotation_cosine = 1.0f;
 	}
@@ -824,6 +838,27 @@ void function_fcbc0(long definition_index, point3f const *point, vector3f const 
 // MiniMax A (11-11): matches; the six selector outputs follow retail's order (effect 0, effect 1, effect 2,
 // sound 0, sound 1, sound 2) in the parameters and in the NONE stores, and both call sites pass them in that
 // order; retail reads them in eax, ecx, edx, esi, edi and ebp and null-tests them in that order.
+PRIVATE inline void projectile_effect_parameters_reset_fd0e0(s_effect_parameters *parameters)
+{
+	memset(parameters, 0, sizeof(*parameters));
+	parameters->tag_index = NONE;
+	parameters->unknown18 = NONE;
+	parameters->object_index = NONE;
+	parameters->unknown34 = 0;
+	parameters->unknown38 = 0;
+	parameters->unknown3c = 0;
+	parameters->owner.unknown4 = NONE;
+	parameters->owner.unknown0 = NONE;
+	parameters->owner.unknown8 = NONE;
+	parameters->scale_a = 1.0f;
+	parameters->scale_b = 1.0f;
+	parameters->unknown30 = 0;
+	parameters->color_a = 0xff808080;
+	parameters->color_b = 0xff808080;
+	parameters->source = 0;
+	parameters->flags = 0;
+}
+
 /* the effects and sounds of an effects block's effect (+0x58), three of
    each, NONE without one:
    0x1883e0 gives sounds as its "first" values and effects as its "second"
@@ -867,12 +902,14 @@ void function_fd740(point3f const *point, byte const *effects, long index, short
 // this function to 66, but the caller's setup then grows (0xfaa60 1234), so the form is reverted. What is left here is the
 // register choice for the four register arguments (ours takes the projectile index in ecx and effect0 in eax where retail takes
 // them in eax and ecx) and the projectile lookup, which this build sinks below the game-state test where retail keeps it above.
+// Matched in a full build with stand-in SDK headers (was 69): the parameters are declared in retail's order (the three
+// effect out-pointers first, then the stack arguments) and the NONE block is grouped as retail has it, the element index
+// is a c_type_47f957 passed on as it is (the caller 0xfaa60 builds it from the material index; a class object lives in
+// memory, so the call's block has one register candidate less and effect2 gets edi), and the projectile is read through
+// a reference-bound local in the game-state test. The caller 0xfaa60 goes 1196 -> 1160.
 // @retail 0xfd7d0
-/* as 0xfd740, with the three sounds passed first (the stack arguments) and
-   the three effects after them (ecx, edx and edi in retail) */
-void function_fd7d0(long object_index, point3f const *point, byte const *effects,
-	long index, long element_index, long *sound0, long *sound1, long *sound2, long *effect0,
-	long *effect1, long *effect2)
+void function_fd7d0(long object_index, long *effect0, long *effect1, long *effect2, point3f const *point,
+	byte const *effects, long index, c_type_47f957 element_index, long *sound0, long *sound1, long *sound2)
 {
 	long effect_index = *(long const *)(effects + 0x58);
 
@@ -883,26 +920,27 @@ void function_fd7d0(long object_index, point3f const *point, byte const *effects
 		if (object_index != NONE)
 		{
 			s_projectile *object = PROJECTILE_GET(object_index);
+			s_projectile *const &kept = object;
 
-			if (g_4e6948->state == 2 && g_4e6948->mode != 4 && *(long *)((byte *)object + 0xd4) != NONE)
+			if (g_4e6948->state == 2 && g_4e6948->mode != 4 && *(long *)((byte *)kept + 0xd4) != NONE)
 				ignore_distance = true;
 		}
-		function_1883e0(effect_index, ignore_distance, point, c_type_47f957(g_47d8e0), c_type_47f957((short)element_index), index, 0, sound0, effect0,
+		function_1883e0(effect_index, ignore_distance, point, c_type_47f957(g_47d8e0), element_index, index, 0, sound0, effect0,
 			sound1, effect1, sound2, effect2);
 		return;
 	}
-	if (sound0)
-		*sound0 = NONE;
 	if (effect0)
 		*effect0 = NONE;
-	if (sound1)
-		*sound1 = NONE;
 	if (effect1)
 		*effect1 = NONE;
-	if (sound2)
-		*sound2 = NONE;
 	if (effect2)
 		*effect2 = NONE;
+	if (sound0)
+		*sound0 = NONE;
+	if (sound1)
+		*sound1 = NONE;
+	if (sound2)
+		*sound2 = NONE;
 }
 
 /* sticks a projectile to what it hit; location is the hit's s_location, which the
@@ -981,6 +1019,16 @@ real function_30bf0(vector3f *v);
 /* aims a falling projectile along an arc: the slowest speed that reaches
    the target, then the time to it at the speed used (high or low arc),
    falling back to the slowest arc when the speed can't reach it */
+// MiniMax I (11-20): no new form, no lower score (232): our frame is 0x28 against retail's 0x30 and the SSE registers
+// differ from the first instruction (xmm7 and xmm4 here where retail uses xmm5 and xmm7), and the forced-speed and
+// time-scale parameters are still read through pointers to themselves, which the rules only allow with a match.
+// MiniMax B (11-19): no new form tried this round, no lower score (232): our frame is 0x28 against retail's 0x30 and
+// the SSE registers differ from the first instruction (xmm7 and xmm4 here where retail uses xmm5 and xmm7); the
+// forced-speed and time-scale parameters are still read through pointers to themselves, which the rules only allow
+// with a match. A permuter run with annealing over the body (60 tries in 906 s) reached 183 in the reduced and in the
+// full image, but its winning source is made of barred forms - a volatile real, a hand-inlined vector3f_scale, the PIN
+// arguments swapped, the function_fa580 arguments swapped, one-use temporaries and reference-bound locals - so it
+// cannot be applied and the body was restored.
 // MiniMax R (11-16): no new form, no lower score (232): our frame is 0x28 against retail's 0x30 and the SSE registers differ from the first instruction (xmm7 and xmm4 here where retail uses xmm5 and xmm7); the forced-speed and time-scale parameters are still read through pointers to themselves, which the rules only allow with a match.
 // MiniMax A (11-14): no new form, no lower score (232): the frame is 0x28 against retail's 0x30, and the three
 // components are subtracted into xmm1, xmm0 and xmm4 where retail takes them in xmm7 and xmm3.
@@ -1006,7 +1054,11 @@ real function_30bf0(vector3f *v);
 // the convention of the callee 0xe7020 and the callers' usage are the parts left to decide.
 // MiniMax I (11-15): no new form, no lower score (232): the frame is 0x28 against retail's 0x30 and the SSE allocation differs from the first instruction, the two pointer parameters are loaded at their uses in retail but kept in registers here, and the callee's convention and the callers' usage are outside this file.
 // MiniMax S (11-15): no new form, no lower score (232): the frame is 0x28 against retail's 0x30 and the whole allocation of the SSE registers differs from the first instruction, so the distance, the root and the clamp cannot be rescheduled from this file; what is left is the callee 0xe7020's convention and the callers' usage.
-// score 232 (was 232): the convention now agrees with retail (target EAX, origin ECX, direction
+// score 216 (was 232): the time scale read once into a named value under its own null test (the pointer then read
+// plainly, no address read) moves the distance output into EDI from entry, as retail; the five callers keep their
+// match. Still differs: the forced-speed pointer holds EDX from entry (retail reads it into EAX at its test), so the
+// gravity pointer takes EBX (retail EDX); frame 0x28 vs 0x30; the horizontal root and the two_a reciprocal (below).
+// Before round 158: the convention agrees with retail (target EAX, origin ECX, direction
 // ESI, the rest on the stack, `ret 0x2c`): the forced-speed and time-scale pointers are each read
 // once through their addresses, which keeps them on the stack as retail reads them at their uses
 // and matches the callers 0xfa6a0, 0x1f8100, 0x26f150 and 0x2900b0 (each passed the time scale in
@@ -1149,6 +1201,53 @@ real function_30bf0(vector3f *v);
 // differ from the first instruction; splitting the gravity test from the horizontal test, so that the z difference is computed
 // after the gravity comparison the way retail orders it, measures 255, and a permuter run of 300 s over the body found nothing
 // below the baseline.
+// MiniMax I (11-17): no new form, no lower score.
+// MiniMax D (11-17): no new form, no lower score (232): the frame is still 0x28 against retail's 0x30 and the SSE registers
+// still differ from the first instruction, so the whole body follows the frame's shift; the forced-speed and time-scale
+// parameters are still read through pointers to themselves (a form the rules allow only with a match, and reading them
+// directly measures 255 and loses 0xfa6a0).
+// MiniMax E (11-17): no new form, no lower score (232): the frame is still 0x28 against retail's 0x30 and the SSE registers
+// still differ from the first instruction (xmm7 and xmm4 here where retail uses xmm5 and xmm7); retail spills the discriminant
+// base and two_a where this build keeps them in registers, and the forced-speed and time-scale parameters are still read
+// through a pointer to themselves, a form the rules only allow with a match.
+// MiniMax G (11-20): no new form, no lower score (232): the frame is still 0x28 against retail's 0x30, the SSE
+// registers still differ from the first instruction (xmm7 and xmm4 here where retail uses xmm5 and xmm7), retail
+// still has one stack operand more (ret 0x2c against this build's ret 0x28) and spends EDX at entry on the gravity
+// value's address where this build keeps the time-scale pointer, so the parameter order is retail's to declare;
+// what is left of the body is retail's two x87 divisions by two_a and its rounding of the horizontal length.
+// MiniMax R (11-20): re-checked, no new form and no lower score (232): retail's stack arguments take 0x2c bytes where this build's take 0x28, so retail's signature carries one argument more than this one (both of its float arguments are four-byte floats there, so the extra four bytes are a further pointer argument), the frame is 0x28 against retail's 0x30, and the direction output arrives in esi, which this signature cannot express.
+// Round 479: Entry root still follows the gravity branches, with frame 0x28 versus 0x30.
+// Planar scalars, planar point, shared 2D difference with early 3D reconstruction 270/268/268;
+// horizontal test at the root 268; independently evaluated admission 284; late 3D reconstruction
+// from scalars, via the vector setter or from a planar point 265/265/266.
+// Planar point restores frame 0x30 at 994 bytes but leaves the first root after gravity. Body restored.
+// Round 469: launch speed carried in the input speed parameter 273, forced branch first 273,
+// conditional cap 273, direct optional pointer reads 274, forced first with direct reads 274,
+// shared solve result 276, with conditional cap 276 or direct optional reads 276. Restored.
+// The early rounded root and separate divisions still differ at frame 0x28 versus 0x30.
+// Round 668: early linear fallback with full/positive-only/extent-first/selected-extent
+// gate 232/251/252/274; the same gates with a linear-first branch and one result
+// 216/265/249/268. NOT kept: the 216 form (983 bytes, plain check) swaps the arms and
+// returns through one exit, both match-only forms. In it the fallback loses its extra
+// distance-pointer load and keeps the retail argument setup. Frame 0x28/0x30, delayed
+// rounded horizontal root and shared reciprocal remain.
+// M3 lane 13 r158 (h2m fast with 0xfa6a0, 0xfa580, 0x1f8100, 0x26f150, 0x2900b0 and 0xecdc0; plain agreed on the kept
+// form). Reading: the allocator ranked the forced-speed and time-scale pointers (3 each, live from entry) above the
+// distance output (2), so they took EDI/EDX and distance was split. On the 232 body: the forced-speed or the time-scale
+// address read moved to the function top 232/232 (same code); the forced arm first 287 (callers lost). Kept: the time
+// scale read once into `scale_value` inside `if (time_scale)` 216 (the ternary `time_scale ? *time_scale : 0.0f` also
+// 216), then without the time-scale address read 216 (callers kept). On 216: the forced pointer read plainly 252
+// (callers lost), both plain 252; the forced arm first through the address read 282, plainly 284 (callers lost); the
+// chosen speed defaulted ahead of the forced test 221; two_a written out at both divisions 274 (966 B, callers lost);
+// `root * -1.0f / two_a` 216 (same code). Diagnostic (a steering store, not kept): the negative-gravity clamp
+// before the test 215 (986 B).
+// The direct test `time_scale && *time_scale > 0.0f` with plain reads (no named value, no address read) 256 (callers
+// lost): the single read into the named value is what keeps the convention and frees EDI.
+// M3 lane 5 r247 (fast screen with 0xfa6a0, 0x1f8100, 0x26f150, 0x2900b0, 0xecdc0, all kept matched; aligned rows against
+// retail in brackets, main 203): the vertical gravity term as `gravity * time * 0.5f` 216 (203); the path distance as
+// `chosen_speed * time` 216 (203); the velocity's horizontal square as i*i + j*j 215 (202, not kept: one row); the
+// inverse time passed straight to vector3f_scale 216 (203); the arc sign multiplied ahead of the root 216 (203); on the
+// 215 form, each of the first two and the sign order 215 (202).
 // @retail 0xfa1a0
 bool function_fa1a0(real speed, real gravity_scale, point3f const *origin, point3f const *target,
 	real *minimum_speed, real const *time_scale, real const *forced_speed, bool high_arc, vector3f *direction,
@@ -1188,18 +1287,20 @@ bool function_fa1a0(real speed, real gravity_scale, point3f const *origin, point
 
 		if (!forced)
 		{
-			real const *const *time_scale_reference = &time_scale;
-			real const *scale = *time_scale_reference;
-
 			chosen_speed = speed;
-			if (scale && *scale > 0.0f)
+			if (time_scale)
 			{
-				real t = PIN(*scale * optimal_time, 0.001f, optimal_time);
-				real x = -(distance_squared / (t * t) + t * t * a);
-				real needed = (real)sqrt(b - x);
+				real scale_value = *time_scale;
 
-				if (speed > needed)
-					chosen_speed = needed;
+				if (scale_value > 0.0f)
+				{
+					real t = PIN(scale_value * optimal_time, 0.001f, optimal_time);
+					real x = -(distance_squared / (t * t) + t * t * a);
+					real needed = (real)sqrt(b - x);
+
+					if (speed > needed)
+						chosen_speed = needed;
+				}
 			}
 		}
 		else
@@ -1332,6 +1433,13 @@ extern vector3f *g_4687ac;
 // MiniMax A (11-12): no new form, no lower score (163): our frame is still 0x48 against retail 0x34, and the last argument of the 0x1697c0 call rides in ebp here and in edx in retail, so the pushed arguments and the returned point slot differ; that callee lives in src/bipeds.cpp, which this lane may not edit, so its register convention cannot be moved from here. BLOCKED-BY 0x1697c0.
 /* whether a projectile's path to a point hits anything: the line from it,
    and for projectiles with a radius the two lines either side of it */
+// MiniMax I (11-20): no new form, no lower score (163): our frame is still 0x48 against retail's 0x34 and the three ray
+// queries still inline 0x16a040, whose defining file is not this lane's: BLOCKED-BY 0x16a040.
+// MiniMax B (11-19): no new form kept, no lower score (163): our frame is still 0x48 against retail's 0x34 and the three ray
+// queries still inline 0x16a040, whose defining file is not this lane's: BLOCKED-BY 0x16a040. The permuter ran 112 tries in
+// 1233 s (--fast --anneal --jobs 1) and its best was 159 in both the reduced and the full image, but that variant swaps the
+// ignore-object and ignore-unit arguments of the first function_1697c0 query and reads the radius through a word pointer,
+// so it changes behaviour; it is dropped and the body stands.
 // MiniMax R (11-16): no new form, no lower score (163): our frame is 0x48 against retail's 0x34; retail keeps the definition in EBP and builds the query arguments in the outgoing area, while this build spills the definition to the frame and holds both endpoint pairs; using one endpoint pair for the opposite query gives 286, a named negative radius gives 184, and moving the opposite pair after the first call with one shared pair gives 220.
 // MiniMax A (11-14): no new form, no lower score (163): the frame is 0x48 against retail's 0x34, so the local homes do
 // not fit retail's shape, and the model entry and the collision point are taken in the other order afterwards.
@@ -1452,6 +1560,28 @@ extern vector3f *g_4687ac;
 // MiniMax S (11-16): no new form, no lower score (163): the frame is still 0x48 against retail's 0x34 and the three ray queries still inline 0x16a040, whose defining file is not this lane's: BLOCKED-BY 0x16a040.
 // MiniMax C (11-16): no new form, no lower score (163): the frame is still 0x48 against retail's 0x34, so every later offset is
 // shifted, and the three ray queries still inline 0x16a040, whose defining file is not this lane's: BLOCKED-BY 0x16a040.
+// MiniMax I (11-17): no new form, no lower score.
+// MiniMax D (11-17): no new form, no lower score (163): the frame is still 0x48 against retail's 0x34, so every later offset is
+// shifted, and the three ray queries still inline 0x16a040, whose defining file is not this lane's: BLOCKED-BY 0x16a040.
+// MiniMax E (11-17): no new form, no lower score (163): retail's frame is 13 dwords and its slots are the negated radius (one),
+// the side (three), the opposite start (three), the start (three, which is also where the first query's vector lives) and the
+// offset (three, reused by the second query); retail keeps no end point at all (it computes it in a register and subtracts the
+// start) and its opposite end lands in the side's slots, so this build's 0x48 frame, with the end and the opposite end
+// materialised, cannot be 13 dwords; dropping the end point and computing the offset inline measures 182 to 191 with a 0x3c
+// frame, and the opposite end does not take the side's slots here.
+// MiniMax G (11-20): no new form, no lower score (163): the frame is still 0x48 against retail's 0x34, because this
+// build keeps the end point and the opposite end as locals of their own where retail computes the end in registers
+// only and lands the opposite end in the side's slots; the three ray queries still inline 0x16a040, whose defining
+// file is not this lane's: BLOCKED-BY 0x16a040.
+// MiniMax R (11-20): re-checked, no new form and no lower score (163): the frame is 0x48 against retail's 0x34, so every home is out by a different amount, and the tag table is loaded before the unit entry where retail loads it after: BLOCKED-BY 0x16a040.
+// Endpoint/query homes and tag residency still differ. Early positive displacement
+// with its original declaration, scoped end, scoped aggregate or existing point setter:
+// 184 each. Reload radius after normalization on the same forms: 195 each.
+// NOT kept: all shrink the frame to 0x3c and raise the score.
+// Stage the cross in place over the lateral displacement or up-vector copy, with
+// original or bounded initial ray, 177/179 and 189/191. Consuming the same local for
+// the negative endpoint gives the same scores. NOT kept: frame, extent and score
+// do not agree with the retail allocation.
 // @retail 0xfc030
 bool function_fc030(long projectile_index, point3f const *point, s_collision_result_1697c0 *collision)
 {
@@ -1686,12 +1816,14 @@ void function_fcea0(long effects_index, point3f const *point, vector3f const *di
 // (point in EDI, zero in EBX), so it stays BLOCKED-BY 0xfd740, which this lane does not touch. No new form tried.
 // Permuter (25 min on #1061, about 340 variants): 111 only with the flag set through an int temporary and the
 // sound index declared apart; the plain forms in it (tag before flag, unsigned index, declaration order) stay 115.
+// Matched in a full build with stand-in SDK headers (was 11): the definition pointer is read after the six NONE
+// stores, the effect parameters are reset by a file-local copy of the initialiser whose stores are in retail's
+// order, and the three loops are bounded by NUMBEROF of their arrays.
 // @retail 0xfd0e0
 void function_fd0e0(long definition_index, real scale_a, real scale_b, vector3f const *direction,
 	point3f const *point, vector3f const *normal, word index, bool attached, long object_index,
 	long node_index, bool alternate)
 {
-	byte *definition = g_4e3b44[definition_index & 0xffff].bytes;
 	long sounds[3];
 	long effect_indices[3];
 	s_location location;
@@ -1703,13 +1835,14 @@ void function_fd0e0(long definition_index, real scale_a, real scale_b, vector3f 
 	sounds[0] = NONE;
 	sounds[1] = NONE;
 	sounds[2] = NONE;
+	byte *definition = g_4e3b44[definition_index & 0xffff].bytes;
 	function_11bed0(&location, point);
 	{
 		s_effect_marker markers[6];
 		s_effect_parameters parameters;
 
 		function_1763a0(point, direction, markers, normal);
-		projectile_effect_parameters_initialize(&parameters);
+		projectile_effect_parameters_reset_fd0e0(&parameters);
 		if (attached)
 		{
 			parameters.flags = 1;
@@ -1729,7 +1862,7 @@ void function_fd0e0(long definition_index, real scale_a, real scale_b, vector3f 
 			effect_new_from_parameters(&parameters);
 			return;
 		}
-		for (i = 0; i < 3; i++)
+		for (i = 0; i < NUMBEROF(effect_indices); i++)
 		{
 			if (effect_indices[i] != NONE)
 			{
@@ -1744,7 +1877,7 @@ void function_fd0e0(long definition_index, real scale_a, real scale_b, vector3f 
 			effect_new_from_parameters(&parameters);
 		}
 	}
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < NUMBEROF(sounds); i++)
 	{
 		long sound_index = sounds[i];
 
@@ -1802,6 +1935,10 @@ PRIVATE inline long projectile_object_root(long object_index)
 /* the projectile type's new callback: its target, lifetime, range,
    attachment, starting velocity and spin, whether it starts under water,
    and the seat flags of the unit that fired it */
+// MiniMax I (11-20): no new form, no lower score (296): retail still expands the matched speed setter 0xfbfd0 inline after
+// the 0xfbd40 call and keeps index * 12 in ebp, so this body is 66 bytes short of retail's 1261 and the pool, tag and
+// seat-bit homes behind that expansion differ: BLOCKED-BY 0xfbfd0.
+// MiniMax I (11-19): no new form, no lower score (296): retail still expands the matched speed setter 0xfbfd0 inline after the 0xfbd40 call (this body is 66 bytes short of retail's 1261) and holds index * 12 in ebp where this build keeps it in eax, so the pool, tag and seat-bit homes behind that expansion differ.
 // MiniMax R (11-16): no new form, no lower score (296): retail expands the matched speed setter 0xfbfd0 inline after the 0xfbd40 call and holds index * 12 in EBP, so this body is 66 bytes short of retail's 1261 and the pool, tag and seat-bit homes behind that expansion differ.
 // MiniMax A (11-14): no new form, no lower score (296): retail expands 0xfbfd0 into this body while this build calls
 // it, so the body is 66 bytes short of retail's 1261 (BLOCKED-BY 0xfbfd0), and retail takes the model table's entry
@@ -1828,8 +1965,12 @@ PRIVATE inline long projectile_object_root(long object_index)
 // writing that body out here would copy another function's code: BLOCKED-BY 0xfbfd0.
 // MiniMax I (11-15): no new form, no lower score (296): retail expands 0xfbfd0 inline after the 0xfbd40 call while this build calls it, so the body is 66 bytes short and everything after the call is shifted; writing that body out here would copy another function's code.
 // MiniMax S (11-15): no new form, no lower score (296): retail expands the matched speed setter 0xfbfd0 inline after the 0xfbd40 call and holds index * 12 in EBP, a body the rules forbid writing out by hand, so the pool and tag homes, the speed update's schedule and the seat-bit tests stand: BLOCKED-BY 0xfbfd0.
-// score 296 (was 307; 535-source image; the 4-source reduced image allocates differently and scores
-// higher, so measure this with a big caller such as 0xfaa60 in the check).
+// MiniMax E (11-20): no new form, no lower score (296): retail expands the matched speed setter 0xfbfd0 inline after
+// the 0xfbd40 call and holds index * 12 in EBP, a body the rules forbid writing out by hand: BLOCKED-BY 0xfbfd0.
+// score 280 (was 296): Retail's separate seat-bit tests now agree. The four-byte frame agrees.
+// The pool and projectile slot homes still differ at +0x5 where the speed update stays a call.
+// Earlier 296 (was 307): A larger reduced image including 0xfaa60 reproduced the full score.
+// The four-source reduced image allocated registers differently and scored higher.
 // Round 2 of #1061: statement-by-statement walk against retail: no behaviour difference (every
 // store, test, call and constant agrees); the differences are structural. (1) retail's callee list is
 // only 0xfbd40 and 0xfd8b0: it expands 0xfbfd0 after the 0xfbd40 call (pool and tag re-read, final speed
@@ -1859,7 +2000,7 @@ PRIVATE inline long projectile_object_root(long object_index)
 // re-loads the pool global inside the loop (differs from +0x5). A pool local with the root helper taking
 // the pool 302; typed field stores and a byte-cast tag read 304; the permuter's best (294 reduced, 293
 // full) needs a `volatile` cast, which is not allowed.
-// score 315 (was 315): retail expands the speed update inline after the 0xfbd40 call, keeping
+// Earlier score 315 (was 315): retail expands the speed update inline after the 0xfbd40 call, keeping
 // index * 12 in EBP from entry and the definition in EDI; ours calls it, so the offset is never
 // kept and the entry differs at +0xb. Marking 0xfbfd0 `inline` expands it but scores 369.
 // Earlier (315): frame 4 agrees; pool/input and tag receiver allocation differ at +0xb.
@@ -1924,6 +2065,27 @@ PRIVATE inline long projectile_object_root(long object_index)
 // MiniMax C (11-16): no new form, no lower score (296): retail expands the matched speed setter 0xfbfd0 inline after the 0xfbd40
 // call and keeps index * 12 in ebp, a body this lane may not write out by hand, so the 66 missing bytes and the pool, tag and
 // seat-bit homes behind them stand: BLOCKED-BY 0xfbfd0.
+// MiniMax I (11-17): no new form, no lower score.
+// MiniMax D (11-17): no new form, no lower score (296): retail still expands the matched speed setter 0xfbfd0 inline after the
+// 0xfbd40 call and keeps index * 12 in ebp, a body this lane may not write out by hand, so the 66 missing bytes and the pool,
+// tag and seat-bit homes behind them stand: BLOCKED-BY 0xfbfd0.
+// MiniMax E (11-17): no new form, no lower score (296): re-measured this round; retail still expands the matched speed setter
+// 0xfbfd0 inline after the 0xfbd40 call and keeps index * 12 in ebp, a body this lane may not write out by hand, so the 66
+// missing bytes and the pool, tag and seat-bit homes behind them stand: BLOCKED-BY 0xfbfd0.
+// MiniMax E (11-19): no new form, no lower score (296; a reduced image built for this function alone measures 359, its
+// layout differing): retail still expands
+// the matched speed setter 0xfbfd0 inline after the 0xfbd40 call and keeps index * 12 in ebp, a body this lane may not
+// write out by hand, so the missing bytes stand; the first difference is in the prologue, where this build keeps the
+// global pointer in ebp and retail keeps it in edx: BLOCKED-BY 0xfbfd0.
+// MiniMax R (11-20): re-checked, no new form and no lower score (296): this build masks the index after loading the table base where retail masks it first and scales it with shl, and the flag is set with a load, an or and a store where retail sets it in place against [esi + 0x12c].
+// Round 467: typed owner header 296, seat bitfields 280, both 280, source platform
+// field 296, header and platform 296, seat and platform 280, all three 280, and
+// all three with the typed destination platform field 280. Kept the shared header
+// and datum views at 280 plain (1211 B). The seat tests now shift and test both
+// bits separately, with the original calls and stores. The slot and tag homes
+// still differ where retail expands the speed update.
+// Early owner/type/weapon-and-seat rejection in all seven subsets, plus separate weapon and seat guards, all 342.
+// NOT kept: the 1227-byte forms raise the score and keep the pool in EBP. The speed update stays out of line.
 // @retail 0xf8200
 bool __stdcall function_f8200(long projectile_index, byte const *data, long unused)
 {
@@ -2024,21 +2186,23 @@ bool __stdcall function_f8200(long projectile_index, byte const *data, long unus
 	if (owner_index != NONE)
 	{
 		long root = projectile_object_root(owner_index);
-		byte *header = g_4e0300->data + (root & 0xffff) * 12;
+		s_object_header_datum *header = &((s_object_header_datum *)g_4e0300->data)[root & 0xffff];
 
-		if ((1 << header[3]) & 1)
+		if ((1 << header->type) & 1)
 		{
-			byte *unit = *(byte **)(header + 8);
-			long weapon_index = *(long *)(unit + 0x3e8);
-			word unit_flags = *(word *)(unit + 0xc0);
+			s_object_common_datum *unit = header->object;
+			long weapon_index = *(long *)((byte *)unit + 0x3e8);
 
 			if (weapon_index != NONE &&
-				(((unit_flags >> 1) & 1) || ((unit_flags >> 2) & 1) || weapon_index == *(long *)(unit + 0x3e4)))
+				(TEST_FIELD_BIT(unit->flag1) || TEST_FIELD_BIT(unit->carried_by_platform) ||
+					weapon_index == *(long *)((byte *)unit + 0x3e4)))
 			{
 				*(dword *)&projectile->flags |= 0x8000;
-				word_flags_set((word *)((byte *)projectile + 0xc0), 2, (*(word *)(*(byte **)(header + 8) + 0xc0) >> 2) & 1);
-				word_flags_set((word *)((byte *)projectile + 0xc0), 1, (*(word *)(*(byte **)(header + 8) + 0xc0) >> 1) & 1);
-				*(long *)((byte *)projectile + 0xb8) = *(long *)(*(byte **)(header + 8) + 0xb8);
+				word_flags_set((word *)((byte *)projectile + 0xc0), 2,
+					TEST_FIELD_BIT(header->object->carried_by_platform));
+				word_flags_set((word *)((byte *)projectile + 0xc0), 1,
+					TEST_FIELD_BIT(header->object->flag1));
+				((s_object_common_datum *)projectile)->platform_index = header->object->platform_index;
 			}
 		}
 	}
@@ -2050,6 +2214,10 @@ real function_17c900(short function_type, real input);
 // MiniMax A (11-12): no new form, no lower score (348): the frame of 0x30 agrees but retail takes the projectile index off the stack and forms the entry address itself, keeping the projectile in esi where we keep the index in esi and the projectile in ebx on the stack, so the aim point stack home sits four bytes higher; the declaration and the call contract may not change, so the body stands.
 /* where a guided projectile aims: its target's point, led by the target's
    velocity, then wobbled around the line to it or wandering */
+// MiniMax I (11-20): no new form, no lower score (348): retail's callee takes only the index on the stack and writes the
+// aim point through ebx, a register the callee never sets and no C signature can pass, so the transport, the entry
+// allocation and the rotation's register homes stay as they are.
+// MiniMax I (11-19): no new form, no lower score (348): the body is still four bytes longer than retail's and the salt local stays where retail re-reads the index; the entry allocation still differs (retail takes the index off the stack and forms the entry address itself), and the aim point's stores and the drift and wander arms' outputs still differ.
 // MiniMax R (11-16): no new form, no lower score (348): the body is still four bytes longer than retail's and the salt local stays where retail re-reads the index; the aim point's stores and the drift and wander arms' outputs still differ, and dropping the salt for the re-reads only reaches 328 while the caller 0xf8eb0 rises from 947 to 982.
 // MiniMax A (11-14): no new form, no lower score (348): the frame agrees (0x30) but the entry register allocation
 // differs - retail takes the projectile index off the stack and forms the entry address itself, keeping the projectile
@@ -2079,6 +2247,9 @@ real function_17c900(short function_type, real input);
 // normalizer's own callers constrain that helper, so it cannot be spelled differently here.
 // MiniMax I (11-15): no new form, no lower score (348): the frame is retail's 0x30 but the index stays in a register where retail keeps it on the stack, the aim point's stack home is [esp+0x28] here against [esp+0x24] in retail, and the normalization and the rotation are scheduled in another order.
 // MiniMax S (11-15): no new form, no lower score (348): the frame is retail's 0x30 and the body is four bytes long, with the index in EAX where retail keeps it on the stack and the normalization and the rotation scheduled in another order; the shared normalizer's own callers constrain that helper, so it cannot be spelled differently here.
+// MiniMax E (11-20): no new form, no lower score (348): the frame is retail's 0x30 and the body four bytes long, with
+// the index in a register where retail keeps it on the stack and the normalization and the rotation scheduled in
+// another order.
 // score 348 (was 348): Frame 0x30 recovered; index EAX/output-stack contract and normalization/rotation scheduling remain, four bytes long.
 // Earlier 382 (was 382): Frame 0x2c versus 0x30 and index EAX versus stacked index remain.
 // Consistent parameter reorder 382; common exit 382; lead field at every use 376 (six-point gain dropped);
@@ -2228,9 +2399,45 @@ real function_17c900(short function_type, real input);
 // MiniMax C (11-16): no new form, no lower score (348): the frame is retail's 0x30 but the body is four bytes long, with the
 // index in eax where retail keeps it on the stack, and the normalization and the rotation are still scheduled in another order;
 // the shared normalizer's own callers pin that helper, so it cannot be spelled differently here.
+// MiniMax I (11-17): no new form, no lower score.
+// MiniMax D (11-17): no new form, no lower score (348): the frame is retail's 0x30 but the body is still four bytes long, with
+// the index in eax where retail keeps it on the stack, and the normalization and the rotation are still scheduled in another
+// order; the shared normalizer's own callers pin that helper, so it cannot be spelled differently here.
+// MiniMax E (11-17): no new form, no lower score (348): the frame is retail's 0x30 but the body is still four bytes long, with
+// the index in eax where retail keeps it on the stack and the normalization and the rotation scheduled in another order; the
+// only form below 348 writes the salt expression out at both its uses, which the rules forbid, so the shared normalizer's
+// callers pin that helper.
+// MiniMax E (11-19): no new form, no lower score (348, baseline): the prologue still loads the two globals in the
+// opposite order (this build takes the unit table through ecx and edx, retail takes one through eax and the other
+// through ecx), and the shared normalizer still pins the rest of the body.
+// MiniMax R (11-20): re-checked, no new form and no lower score (348): retail reads the index from [esp + 0x34] and masks it before the prologue pushes while this build loads the two table pointers first and keeps the masked index in esi where retail keeps the unit entry there.
+// M3 lane 15 r135 (the coordinator's rotation-family screen, h2m fast): the aim offset's rotation through include/axis_rotation.h's helper (the cross axis turned about the
+// target direction in place, then scaled into the point) 370 (1474 B). Restored.
+// Round 467: wander-local salt with signed phase counters masked on initialization 365/365,
+// unmasked until conversion 365/365, separate salt offsets 365/365, or masks applied in place
+// 365/365 (direct tick reads / one shared tick). The 0x30 frame stays, index remains in EAX,
+// and the output is still stacked.
+// Round 469: pitch/yaw offsets at entry 377, yaw/pitch at entry 373, pitch/yaw in the drift arm 347,
+// and yaw/pitch there 359. Turn/drift/both point setters used as publication results 396/390/390,
+// both with entry offsets 421. The one-point drift form is below the keep threshold. Restored.
+// M3 lane 7 r228 (fast with 0xf8eb0, 1030 throughout). Reading: retail passes the output pointer in EBX and the index
+// on the stack (only EBP, ESI and EDI are saved; the three exits store through EBX); ours passes the index in EAX, keeps
+// the output on the stack (read once at the end) and holds the salt in ESI from the entry. The parameters declared the
+// other way round (output first, the one call changed with it) 348 (same code: the convention follows the body). Forms:
+// the salt as `short` 360 (1470 B); the lead time folded into the lead product 447 (1531 B, the pin repeats it); the
+// drift's cosine before its sine 351; the final copy through real_point3d_set 387 (1492 B); the drift amount computed
+// ahead of the clock 354 at retail's 1463 B (retail computes the clock, the angle, then the amount). Same code: the up
+// vector read through the global at each use, the clock as an if/else, the drift dot through dot3f, the drift axis
+// through cross3f(up, &to_target, &axis), the +0x30 point read through the projectile at each use, the drift's point
+// update as three `+=` statements.
 // @retail 0xf87f0
 void function_f87f0(long projectile_index, point3f *aim_point)
 {
+// Round 668: lookup index address read with point copy/setter/memcpy 351/374/351;
+// drift salt address read with point copy/setter/memcpy 366/389/366, direct turn
+// exit 364, direct turn and drift exits 332. NOT kept: the 332 form recovers
+// entry through +0x4f but reads its own parameter through its address and is nonexact.
+// Original frame 0x30 and index/output transport difference remain.
 	long salt = projectile_index >> 16;
 	s_projectile *projectile = PROJECTILE_GET(projectile_index);
 	s_projectile_definition *definition = PROJECTILE_DEFINITION_GET(projectile->tag_index);
@@ -2381,7 +2588,7 @@ vector3f const g_45326c[1] = { { 0.0f, 0.0f, -1.0f } };
 // MiniMax R (11-10): no new form, no lower score (504): the home of the parent and owner block, the probe's material term and the order of the two damage stores still differ; every declaration order of the Booleans, the parent and the probe measured the same code as the body above.
 // MiniMax D (11-10): the parent index read from the projectile at each use instead of in a local (fast 519 -> 504, 2171 bytes);
 // the flag word is still loaded once, so the parent lookup still reloads the table pointer and the tail stays one dword copy out.
-// score 519 (was 535; 527 before round 1): Frame 0x184 agrees; the stack slots and the flag word differ, see below.
+// score 255 (was 360): Frame 0x184 agrees. The header offset and early flag read still use different homes.
 // Round 1 of #1061: full statement walk against retail found no behaviour difference (every offset, constant, condition,
 // callee and argument order agrees). Kept: `switch (mode) { case 2: case 4: ... }` for the a84e0 test (retail's movsx/sub/sub
 // chain; also settles the damage tail, 535 -> 527), native flag bits for the +0x12c tests and stores (child stores stay two
@@ -2399,6 +2606,51 @@ vector3f const g_45326c[1] = { { 0.0f, 0.0f, -1.0f } };
 // common exit 527; saved-position role name 527; distinct direct/area damage names 527;
 // probe-table pointer loop 530; probe declarations reversed 527; all native flag tests/stores 533;
 // unsigned table index 539; material declared at entry 527; parent/Boolean declarations first 527.
+// Round 479: The existing parent-object bitfield gives the retail byte load, shift and test, 422 at 2171 bytes,
+// kept after the plain check. The header offset home and first flag load/OR/store sequence still differ.
+// Long/word header slot 507/522; shared pre-call pool and counting table 498; updated flag word 498;
+// shared child/detachment point 497 (one point, below the gain threshold); saved-parent name 498;
+// direct-victim branches 498.
+// Dword bit setter at entry 435, child stores 360, entry and child 376, material 475.
+// Entry and material 386, child and material 356, all setters 372, all with dword entry test 372.
+// Child marks kept. The two separate OR and store pairs use retail's registers and the body reaches retail length.
+// The entry reload, attached-state slots, and late material flag hold still differ.
+// Header pool still takes EDI before the first flag test, and the header offset and flag write use other homes.
+// Common datum entry 422; header accessor entry 422; entry table 422; common datum all lookups 422;
+// header accessor all lookups 422; typed parent view 422; typed parent and scale fields 422; resolved header local 422.
+// The 0x184 frame still spills the header offset at +0x30, and admission and mark share the flag load.
+// The child-count tag snapshot and single definition receiver shorten the body to 2175 bytes. named
+// point workspaces 360; named attachment and material slots 360; shared parent handle at admission 360;
+// cached tag during child count 410; dword admission shift 360; nested definition gate 360; named parent
+// and position fields 360; single definition receiver 410.
+// M3 lane 7 r228 (fast, plain-confirmed at 255). Kept: the loop's centre accumulation through the existing
+// vector3f_add((vector3f *)&center, (vector3f *)&point, (vector3f *)&center) 360 -> 272 (the centre scale becomes
+// retail's load, multiply, store per component: the point's pieces take late ids and the inverse an early one); the
+// projectile's own two flag sets (bit 12 at the entry, bit 9 at the material effect) through the existing bit_vector_set,
+// as the child sets already are, 272 -> 255 (retail re-reads +0x12c before each OR; the entry is now retail's). Left: in
+// the loop retail adds x and y centre-first and z point-first (ours point-first for all three); in the tail retail keeps
+// the definition in EBX and the material index purely in memory (word loads and stores in the attached parent's cell),
+// ours gives EBX to the material value (ranking 14 against the definition's tail piece 11; forcing the material below
+// it, diagnostic, gives 202). Tried: the own flag tests through bit_vector_test (entry 406, all 400, with the child
+// tests 400; with the sets 255, same code as the sets alone); the entry set alone 266 (2203 B), the material set alone
+// 262; the centre scale through vector3f_scale (same code); the accumulation with the inputs swapped (same code), with the
+// point declared at the block top (same code), through 0xb9dd0's returned pointer 319, with the point typed vector3f
+// (same code). On 255: the probe length read at both uses 355; the probe length declared ahead of the material 241
+// (2172 B, declaration order only, the material still takes EBX); the effect flags initialised at their first use 288;
+// the inverse from the `maximum` local 433; the in-loop count test against `maximum` 469; the damage target as an
+// if/else, the effect index as one conditional, the material test with the flag first, a function-scope material
+// declaration and `long` effect flags (all the same code).
+// M3 lane 3 r310 (fast screen with 0xa84e0, 0xfcea0, 0xfcbc0, 0x1697c0, 0xd7b80, 0xd6660 and 0xd6c80; control 255). The
+// frame packer orders 4-byte cells by references per byte: retail's material/parent cell sits second and the
+// definition's cell lower, because retail keeps the material index wholly in memory (word stores to its home, the
+// NONE test against it there) and the definition in EBX through the tail. Ours ranks the material 14 in the first
+// colouring pass, so it takes EBX before the definition's tail piece (11, a later pass) and is stored only for the
+// 0xa84e0 call. LEAD (match-only form, not kept): 0xa84e0 reading its material pointer through the pointer
+// parameter's own address (`short *const *` to it, read once) marks this function's material as captured: 237 at
+// 2176 B (aligned rows 134 -> 102; material in memory, definition in EBX as retail; 0xa84e0 still MATCH). Left on it:
+// the material copies as dwords where retail moves words, and the homes of the header offset, the centre and the
+// probe vectors. Tried: the damage scale declared after the three bools 252 (declaration order only), with the lead
+// 237; 0xa84e0 copying the material by memcpy 255; the material declared bare at the top 255, with the lead 237.
 // @retail 0xfc330
 void __stdcall function_fc330(long projectile_index, bool detach_contrail, real contrail_time)
 {
@@ -2414,14 +2666,14 @@ void __stdcall function_fc330(long projectile_index, bool detach_contrail, real 
 	long attached_parent = NONE;
 	bool airburst = true;
 
-	projectile->flags.unknown12 = true;
+	bit_vector_set((dword *)&projectile->flags, 12, true);
 	if (TEST_FIELD_BIT(definition->flag_bits.unknown3) && !(TEST_FIELD_BIT(projectile->flags.unknown6)) &&
 		*(long *)((byte *)projectile + 0x14) != NONE)
 	{
 		byte *parent = (byte *)PROJECTILE_GET(*(long *)((byte *)projectile + 0x14));
 		long stuck_count = 0;
 
-		if (!(TEST_FIELD_BIT((*(byte *)(parent + 0x10a) >> 2) & 1)))
+		if (!(TEST_FIELD_BIT(((s_object_flags_10a const *)parent)->bit2)))
 		{
 			for (long child_index = *(long *)(parent + 0x10); child_index != NONE; )
 			{
@@ -2450,14 +2702,12 @@ void __stdcall function_fc330(long projectile_index, bool detach_contrail, real 
 					{
 						point3f point;
 
-						child->flags.unknown6 = true;
-						child->flags.unknown12 = true;
+						bit_vector_set((dword *)&child->flags, 6, true);
+						bit_vector_set((dword *)&child->flags, 12, true);
 						child->unknown158 = 0.0f;
 						child->unknown160 = 0.0f;
 						function_b9dd0(child_index, &point);
-						center.x += point.x;
-						center.y += point.y;
-						center.z += point.z;
+						vector3f_add((vector3f *)&center, (vector3f *)&point, (vector3f *)&center);
 					}
 					else
 					{
@@ -2590,7 +2840,7 @@ void __stdcall function_fc330(long projectile_index, bool detach_contrail, real 
 	owner.unknown8 = *(short *)((byte *)current + 0xc2);
 	if (material_index != NONE && !(TEST_FIELD_BIT(projectile->flags.unknown9)))
 	{
-		projectile->flags.unknown9 = true;
+		bit_vector_set((dword *)&projectile->flags, 9, true);
 		effect_flags = 4;
 		function_fcea0(projectile->tag_index, &position, &forward, &owner, material_index,
 			(vector3f const *)((byte *)projectile + 0x134));
@@ -2694,7 +2944,14 @@ PRIVATE inline bool projectile_object_predicted(long object_index)
    target, its speed curve and gravity, its range, then the line it moves
    along and what that line hits (up to 10 times), its orientation, and at
    the end its detonation or deletion */
-// score 946 (was 1131): frame 0x110 versus 0x118, input/working registers, action-setter expansion and x87/SSE scheduling remain.
+// MiniMax B (11-20): no new form, no lower score (947): retail expands the range check's 0xfaa30 body inline at two of its five uses and emits the call once per arm of the average-speed test, so our five calls stay and our frame remains 0x110 against retail's 0x118; marking that helper inline expands it at all five uses and scores 1093.
+// MiniMax D (11-20): score 1030 (was 1030; the brief's 947 predates main's merge of `inline` on magnitude3d (0x24590), which makes the compiler expand the helper at this function's second use where retail calls 0x24590 out of line): calling that helper through its own address keeps it out of line and scores 972 (4683 bytes against retail's 4682), but the helper's exported copy is then emitted with its pointer in ECX instead of EAX, so 0x24590 (score 3) and 0xe3380 (score 1) lose their matches; not kept.
+// MiniMax I (11-20): no new form, no lower score (1030): retail keeps the projectile index in EDI, the projectile in EBP and the definition in EBX, with the index times twelve live in ESI, while this build keeps the index in EBX and the definition in ESI, so the frame is 0x114 against retail's 0x118 and the definition, rate and flag homes sit at other offsets; the range check's call is duplicated per arm here as in retail, but retail expands 0xfaa30 inline at the fuse test and at the predicted end where this build calls it (4668 bytes against retail's 4682); the permuter's best form is 13 fewer differences but holds NONE in a local of its own and swaps one call's arguments, so it is not kept.
+// MiniMax S (11-20): no new form, no lower score (1030): the frame is 0x110 where retail has 0x118 and the prologue keeps
+// the projectile index in EBX where retail keeps it in EDI; the range check's 0xfaa30 call is emitted at all five of our uses
+// where retail inlines it at two of them and calls it twice, and the merged inline on magnitude3d expands that helper at our
+// second use.
+// score 1013 (was 1030; 946 noted earlier, was 1131): frame 0x114 versus 0x118, input/working registers, action-setter expansion and x87/SSE scheduling remain.
 // Shared guidance producers 1149; shared basis crosses 1152; point producers 1131; common forward/up 1050; plus crosses 1046;
 // role names 1131/1131; direct current field 1149; shared magnitude 1131; shared rotation crosses 1180; common left 1096;
 // common rotated output 1096; both common 1069; existing state helper 1050/1131; complete guidance/roll inputs 994,
@@ -2720,6 +2977,45 @@ PRIVATE inline bool projectile_object_predicted(long object_index)
 // file (0xfaa30 itself still matches, its out-of-line copy survives) inlines it at all five uses and takes 0xf8eb0 to
 // 1093 (4790 bytes, frame 0x114); reverted. The two per-arm calls and the two inlined uses are compiler-level, not
 // reachable from this source without writing 0xfaa30's body out by hand.
+// M3 lane 15 r135 (the coordinator's rotation-family screen, h2m fast): the velocity turn through include/axis_rotation.h's helper 1042 (4703 B). Restored.
+// Round 479: Frame 0x114 versus 0x118, with index EBX and definition ESI instead of EDI and EBX.
+// Shared long/word projectile slot 1064/1042; shared contrail index 1030; distinct step-time names 1030;
+// arming-word OR 1030; default fraction with conditional range fraction 1047; arming default first 1052;
+// computed motion predicate 1028 (two points). Shared point difference 1013 at 4682 bytes.
+// NOT kept: The point difference still flows through the inlined magnitude, and the score change comes
+// from a different later rotation schedule rather than the retail movement producer and call.
+// Frame remains 0x114 versus 0x118. Active-range distance product 1047, traveled distance 1046,
+// both 1034, range limit 1052, product and limit 1038, traveled and limit 1037, all three 1034.
+// Explicit full-step outcomes and both distances 1006 at retail length. NOT kept: the traveled-distance
+// snapshot removes retail's reload for the subtraction, and the frame still differs. Both field reads
+// with the named product 1030, zero range first 1027. NOT kept: the three-point gain shortens the body.
+// Index EBX and definition ESI still differ from retail's EDI and EBX.
+// Step-to-average or average-to-step velocity 1030/1030; library velocity copies 1030;
+// speed from step or average copy 1037/1038; named speed square 1030; vector setters 1048; speed before copies 1030.
+// Frame 0x114 and index EBX still differ. One live velocity field pointer or
+// reference, formed at entry, before the motion loop or inside it: 1048 each.
+// Loop pointer with iteration-local collision record 1049, with endpoint at its
+// producer 1048. NOT kept: the frame remains 0x114 and each body is shorter.
+// Player-hit result accumulated by call-first logical OR 976 or bitwise OR 1029.
+// Separate sweep outcome with conditional store or logical OR 967/1036, hit mask
+// 1021, hit count 1033, complemented miss state with conditional store or call-first
+// AND 1030/976. NOT kept: the 976 forms add a reload and extra stores, the 967
+// form adds sweep initialization and a tail copy, and all retain the 0x114 frame.
+// M3 lane 7 r228 (fast, plain-confirmed): kept the movement as the existing vector3d_from_points3d(&position, &end_point,
+// &movement) in place of three member subtractions, 1030 -> 1013 at retail's 4682 B (both builds now call the
+// out-of-line magnitude at the average-speed site). Reading: retail expands 0xfaa30 at two of its five sites, so its
+// growth budget leaves that magnitude a call; ours (0xfaa30 not inline) has budget to spare. Forms on the kept base: the
+// aim difference through vector3d_from_points3d 1029 (4695 B); the turn axis through cross3f(current, &to_aim, &axis)
+// 1048 (4721 B), both 1065; the speed-curve step through vector3f_add_scaled 1029 (4695 B); the end point through
+// vector3f_add_scaled 1077 (4738 B; the same code as main before the movement change); the gravity as one conditional
+// factor 1012 (one point, 1033 before the movement change). Same code: the speed through magnitude3d.
+// M3 lane 13 r158 (h2m fast; control 1013): retail's prologue pushes all four registers first and keeps index * 12 in ESI
+// (spilled to +0x7c) for the two expansions of 0xfaa30 that re-fetch the projectile, with the index in EDI and the contrail
+// index in a frame slot; our five calls leave EDI free, so the index takes EBX and the contrail EDI. The expansion at two
+// of five sites is the link-time inliner's choice for a non-/Ob1 callee, so the prologue waits on 0xfaa30's build (file
+// flags), not on this body. Forms: both rotating-branch turns through include/axis_rotation.h's in-place helper 1053
+// (4633 B); the up turn about forward through it 1031 (4689 B); both 1110 (4588 B); the guidance basis crosses through
+// cross3f or cross3f_staged 1029 (4695 B); the gravity factor chosen by the flag, then one product with the global 1014.
 // @retail 0xf8eb0
 void function_f8eb0(long projectile_index, vector3f *displacement)
 {
@@ -2954,9 +3250,7 @@ void function_f8eb0(long projectile_index, vector3f *displacement)
 			forward = projectile->forward;
 			up = projectile->up;
 
-			movement.i = end_point.x - projectile->position.x;
-			movement.j = end_point.y - projectile->position.y;
-			movement.k = end_point.z - projectile->position.z;
+			vector3d_from_points3d(&projectile->position, &end_point, &movement);
 			projectile->distance_traveled += magnitude3d(&movement);
 
 			if (!hit_player && definition->unknown13c != NONE)
@@ -3082,7 +3376,7 @@ void function_f8eb0(long projectile_index, vector3f *displacement)
 
 real function_11ce20(vector3f const *a, vector3f const *b);
 real function_1201a0(vector3f *v, vector3f const *fallback);
-void random_vector_in_cone(vector3f const *forward, vector3f *result, dword *seed, real min_angle, real max_angle);
+void random_vector_in_cone(dword *seed, vector3f const *forward, vector3f *result, real min_angle, real max_angle);
 struct s_globals_element;
 s_globals_element *function_188690(short index);
 void function_184060(long unknown3c, long unknown59, s_type_1e6529 *data, long unknown50);
@@ -3111,6 +3405,10 @@ PRIVATE __forceinline void projectile_impact_effect_parameters(s_effect_paramete
 /* a projectile's collision: damage to what it hit, the response of the
    material hit (detonating, bouncing, reflecting, attaching), the impact
    effects and sounds, then the projectile's action */
+// MiniMax B (11-19): no new form tried this round, no lower score (1196): our frame is 0x220 against retail's 0x218,
+// so every later offset is shifted, and the velocity and request homes and the material lookup's convention still
+// differ behind that frame; this round's classification of the differing pairs shows they are structural (globals and
+// register homes) and not stack displacements alone.
 // MiniMax R (11-16): no new form, no lower score (1196): our frame is 0x220 against retail's 0x218, so every later offset is shifted, and the velocity and request homes and the material lookup's convention still differ behind that frame.
 // MiniMax A (11-14): no new form, no lower score (1196): the frame is 0x220 against retail's 0x218, this build pushes
 // ebp where retail keeps the state in esi, and the tag's home is at esp+0x228 where retail has it at esp+0x220, so
@@ -3136,10 +3434,9 @@ PRIVATE __forceinline void projectile_impact_effect_parameters(s_effect_paramete
 // so it is reverted.
 // MiniMax I (11-15): no new form, no lower score (1196): the frame is 0x220 against retail's 0x218, the velocity arrives on the stack where retail takes it in a register, and 0xfd7d0's register arguments still differ, which is the callee's own split.
 // MiniMax S (11-15): no new form, no lower score (1196): the frame is 0x220 against retail's 0x218, the velocity arrives on the stack where retail takes it in eax, and the callee 0xfd7d0 still takes its projectile index in eax and three of its six out-pointers in ecx, edx and edi; reordering that declaration trades 0xfd7d0's own score for this one's length.
-// score 1196 (was 1220): the frame is 0x220 against retail's 0x218, the velocity arrives on the stack where retail
-// takes it in eax, and 0xfd7d0's register arguments (retail takes the projectile index in eax and three of the six
-// out-pointers in ecx, edx and edi) still differ; that split is the compiler's choice for the callee.
-// score 1190: Frame 0x220 versus 0x218, stacked velocity and normalization/effect scheduling remain.
+// score 1146 (was 1160): Frame 0x21c versus retail's 0x218. Velocity arrives in EAX.
+// The material store is now a word, but its home, the definition register and normalization still differ.
+// Earlier builds reserved 0x220, stacked velocity and assigned 0xfd7d0's output registers differently.
 // Round 1 of #1061 (logic walk against retail, all blocks): no statement-level behaviour difference found except the
 // two below. collision_count is a dword in retail (`cmp dword ptr [esp+0x23c], 1`; the caller does `movsx edx, ax;
 // push edx`): `long collision_count` 1190 -> 1180 (4848 -> 4836 bytes) and caller 0xf8eb0 then pushes it as retail
@@ -3217,13 +3514,28 @@ PRIVATE __forceinline void projectile_impact_effect_parameters(s_effect_paramete
 // MiniMax C (11-16): no new form, no lower score (1196): the frame is still 0x220 against retail's 0x218, the velocity still
 // arrives on the stack where retail takes it in eax, and retail's own parameter order for the callee 0xfd7d0 differs from this one;
 // changing a parameter order is a form the rules forbid, so retail's order is reported instead.
+// MiniMax I (11-17): no new form, no lower score.
+// MiniMax D (11-17): no new form, no lower score (1196): the frame is still 0x220 against retail's 0x218, the velocity still
+// arrives on the stack where retail takes it in eax, and retail's own parameter order for the callee 0xfd7d0 differs from this
+// one; a parameter order may not change, so retail's order is reported instead.
+// MiniMax E (11-17): no new form, no lower score (1196): the frame is still 0x220 against retail's 0x218, the velocity still
+// arrives on the stack where retail takes it in eax, and retail's own parameter order for the callee 0xfd7d0 differs from this
+// one, a change the rules forbid, so retail's order is reported instead.
+// Signed-short material kept at 1146 and 4828/4828 bytes. Early primary/secondary
+// scale defaults 1159/1214, with short material 1145/1172. Both defaults 1209,
+// with short material 1166. Existing material class throughout 1213. NOT kept:
+// the extra primary-default change gains one beyond the short material, and the
+// other forms regress. Frame and definition homes still differ.
+// Component setter for input/fallback/both/marker/input and marker/fallback and marker/all 1153/1145/1131/1132/1152/1144/1160.
+// All three fixed-size copies 1146. One reinitialized damage record scoped to the damage and selector phase 1146.
+// NOT kept: the two best forms change retail's integer copy shape and keep the 0x21c frame. The scoped record leaves the comparison unchanged.
 // @retail 0xfaa60
 void function_faa60(vector3f *velocity, long projectile_index, s_collision_result_1697c0 const *collision,
 	point3f *end_point, vector3f *displacement, short collision_count)
 {
 	s_projectile *projectile = PROJECTILE_GET(projectile_index);
 	s_projectile_definition *definition = PROJECTILE_DEFINITION_GET(projectile->tag_index);
-	long material_index = collision->unknown24;
+	short material_index = collision->unknown24;
 	vector3f direction = *velocity;
 	real speed = normalize_inline(&direction);
 	real scale_a = 1.0f;
@@ -3398,8 +3710,8 @@ void function_faa60(vector3f *velocity, long projectile_index, s_collision_resul
 	default:
 		goto no_effects;
 	}
-	function_fd7d0(projectile_index, &collision->point, (byte const *)definition, effect_type, material_index,
-		&sounds[0], &sounds[1], &sounds[2], &effects[0], &effects[1], &effects[2]);
+	function_fd7d0(projectile_index, &effects[0], &effects[1], &effects[2], &collision->point, (byte const *)definition,
+		effect_type, c_type_47f957(material_index), &sounds[0], &sounds[1], &sounds[2]);
 no_effects:
 
 	if (g_4e6948->mode != 4 && (collision->type == 1 || collision->type == 3) && (collision->unknown58 & 8))
@@ -3490,7 +3802,7 @@ no_effects:
 	}
 
 	if (response->angular_noise > 0.0f)
-		random_vector_in_cone(velocity, velocity, &g_4e7408->unknown0, 0.0f, response->angular_noise);
+		random_vector_in_cone(&g_4e7408->unknown0, velocity, velocity, 0.0f, response->angular_noise);
 	if (response->velocity_noise != 0.0f)
 	{
 		real length = function_30bf0(velocity);

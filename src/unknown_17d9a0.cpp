@@ -6,6 +6,7 @@
 #include "vector2f_products.h"
 #include "segment_sphere.h"
 #include "unknown_0259d0.h"
+#include "normalize3d.h"
 #include <float.h>
 #include "globals.h"
 #include "unknown_03bcb0.h"
@@ -247,6 +248,13 @@ real *function_120790(real *out, real const *plane, real const *point, short axi
 short function_23a6f0(point2f *output, short count, point2f const *points,
 	plane2f const *plane, short capacity, dword *point_mask, bool *clipped, real epsilon);
 
+PRIVATE __forceinline void decal_project_17dd80(real const *point, short axis, bool side, point2f *out)
+{
+	short const *axes = g_440b94[axis * 2 + side];
+	out->x = point[axes[0]];
+	out->y = point[axes[1]];
+}
+
 PRIVATE __forceinline void decal_add_adjacent_17dd80(s_decal_mesh_view const *mesh, s_decal_mesh_edge const *edge,
 	bool reverse, s_decal_quad_17d9a0 const *quad, real radius, short mode, long *adjacent, short *count)
 {
@@ -274,6 +282,10 @@ PRIVATE __forceinline void decal_add_adjacent_17dd80(s_decal_mesh_view const *me
 	}
 }
 
+// score 423 (was 453) in a full build with stand-in SDK headers: retail computes the projection table index (axis *
+// 2 + positive) at each projection, with the side as a by-value bool (0x143-0x161 for the first vertex, 0x180-0x199
+// for the current one); the projection is an inline helper called for both. Left: frame 0x58 against retail's 0x5c,
+// face_index in edi (retail esi), mesh in esi (retail ebx).
 // @retail 0x17dd80
 void __stdcall function_17dd80(s_decal_mesh_view const *mesh, s_decal_quad_17d9a0 const *quad,
 	s_decal_output_17dd80 *output, long face_index, bool gather, real radius, short mode,
@@ -307,16 +319,13 @@ void __stdcall function_17dd80(s_decal_mesh_view const *mesh, s_decal_quad_17d9a
 			bool reverse = edge->faces[1] == face_index;
 			point3f const *vertex = &mesh->vertices[edge->vertices[!reverse]].position;
 			polygon_points = g_55ec10[iteration & 1];
-			short const *axes = g_440b94[quad->axis * 2 + quad->positive];
 			if (iteration == 0)
 			{
 				point3f const *first = &mesh->vertices[edge->vertices[reverse]].position;
-				previous.x = ((real const *)first)[axes[0]];
-				previous.y = ((real const *)first)[axes[1]];
+				decal_project_17dd80((real const *)first, quad->axis, quad->positive, &previous);
 			}
 			point2f current;
-			current.x = ((real const *)vertex)[axes[0]];
-			current.y = ((real const *)vertex)[axes[1]];
+			decal_project_17dd80((real const *)vertex, quad->axis, quad->positive, &current);
 			plane2f clip;
 			clip.n.i = previous.y - current.y;
 			clip.n.j = current.x - previous.x;
@@ -478,430 +487,59 @@ PRIVATE __forceinline real decal_normal_angle_17fd20(vector3f const *a, vector3f
 		*(dword const *)&a->j == *(dword const *)&b->j &&
 		*(dword const *)&a->k == *(dword const *)&b->k)
 		return 0.0f;
-	real cosine = a->i * b->i + a->k * b->k + a->j * b->j;
+	real cosine = dot3f(a, b);
 	cosine = cosine < -1.0f ? -1.0f : cosine > 1.0f ? 1.0f : cosine;
 	return function_50650(cosine);
 }
 
-PRIVATE __forceinline void decal_rotate_vector_17fd20(vector3f const *forward, vector3f const *left,
-	vector3f const *up, vector3f const *in, vector3f *out)
+PRIVATE __forceinline void decal_rotate_vector_17fd20(transform4x3f const *m,
+	vector3f const *v, vector3f *out)
 {
-	vector3f rotated;
-	rotated.i = up->i * in->k + left->i * in->j + forward->i * in->i;
-	rotated.j = up->j * in->k + left->j * in->j + forward->j * in->i;
-	rotated.k = up->k * in->k + left->k * in->j + forward->k * in->i;
-	*out = rotated;
+	real x = v->i, y = v->j, z = v->k;
+	real i = m->up.i * z;
+	i += m->left.i * y;
+	i += m->forward.i * x;
+	out->i = i;
+	real j = m->up.j * z;
+	j += m->left.j * y;
+	j += m->forward.j * x;
+	out->j = j;
+	real k = m->up.k * z;
+	k += m->left.k * y;
+	k += m->forward.k * x;
+	out->k = k;
 }
 
-// MiniMax S (11-16): no new form, no lower score (535 plain, 834 on the reduced image): the frame 0x21dc and the
-// 3647-byte length agree and the first difference is still the tag spill at +0x41; the group pass as a flagged block
-// with its own remaining count is 534 and the first loop's face read into a one-use local is 524, but both rest on forms
-// the review drops, so the tag, count and plane homes stay where they are.
-// score 535 (was 535): earlier 539; frame 0x21dc and 3647-byte length agree; first +0x41 spills the tag
-// MiniMax A (11-14): no new form, no lower score (793 on the reduced image): the frame is 0x21d8 against retail's
-// 0x21dc, and the entry register roles differ - retail takes the object pointer in edx and the table global in ecx,
-// while this build reads the second argument into ecx and a global into edx - so every later home sits one slot off.
-// MiniMax E (11-11): no new form, no lower score (535 on the full build, 834 on the reduced image):
-// the frame is still 0x21d8 against retail's 0x21dc and the locals still sit in other stack homes.
-// w14H (11-06, fast, plain): statement-by-statement walk against retail found no logic difference (fields, offsets,
-// condition directions, callee arguments, loop shapes, rotation coefficients and bounds all agree). The angle helper's second
-// clamp is now the existing function_50650 (retail's inlined clamped arccosine) instead of its body written out: fast 795 -> 793,
-// 3672 bytes both, callers/callees unchanged; the full build is unconfirmed. normalize3d for the axis 812 (its dot3f sums i, j, k;
-// retail sums i, k, j) NOT kept. flags is read as a byte (retail 0x17fdd2, +0xc of the 16-byte entry) through the cast.
-// MiniMax E (11-05): no new form, no lower score; the first +0x41 tag spill, the plane base, the first
-// selectors and the product memory sides are as the earlier rounds left them.
-// MiniMax A (11-13): no new form, no lower score (535 plain, 834 on the reduced image); the frame and the
-// length still agree, the tag still spills at +0xb4 against retail's +0x94, and the count, plane and
-// rotation homes still differ.
-// Earlier status line (merged, was a second score line): earlier 539; frame 0x21dc and 3647-byte length agree; first +0x41 spills the tag
-// Frame 0x21dc and length 3647 agree; tag/count/plane homes and rotation spills remain.
-// Earlier: 552 (was 564): frame 0x21dc and 3647-byte length agree; first +0x41 spills the tag
-// at +0xb4 versus retail +0x94. Count/plane homes, initial face-call scheduling and rotation spills remain.
-// Earlier: frame 0x21dc and retail length agree; definition spill +0xac versus +0x94, count/plane homes and rotation spills remain.
-// Plane/count homes, initial face-call scheduling and rotation spills remain.
-// Earlier aligned frame 0x21e4 versus 0x21dc, count/plane/axis homes and rotation scheduling remain.
-// The axis uses vector3d_from_points3d with length summed in retail's i, k, j order (written j, k, i), which stores all three components before the sum as retail
-// does; that frame is 0x21e4 against retail's 0x21dc (8 bytes more below the plane), 3631 bytes against
-// 3647. The definition/output registers agree with the pivot offset rotated in place, the mode read at
-// each use and the plane flip tested as bit 15. Retail increments the first loop's index before its
-// call; the count and plane spill slots sit in a different order; retail preloads the axis j/k
-// components for the scale; the rotation schedule differs after that. Round 30 (fast, on the kept
-// form): the scale through vector3f_scale 572; the offset rotated inside the matrix position through a
-// pointer 619; axis declared with the selected points 572; the sign through dot3f 632; min/max stored
-// before the end copy 571 (store order as retail, count unchanged). Before the keep: counts declared
-// face count first 587 (store order as retail); the subtraction helper on the `faces[i++]` loop 566,
-// with the j, k, i sum 560.
-// Round 12 (lane 10): retail computes the pivot offset straight into the matrix position (and
-// copies only the i/j components it still needs), rotates it there in place, writes the forward/left/up
-// rotations directly into the matrix and adds the start point last. The offset in the matrix position
-// with the rotate helper copying its input vector first, then the start added in place: 588 at 3647
-// bytes and frame 0x21dc (plain; slot order and the inner zero register XMM1/XMM2 then differ; our
-// aggregate copy goes through integer registers where retail forwards the float values). Direct
-// writes with the offset kept separate 763 (3455 bytes, frame 0x21ac); the input copied by component
-// 700, into scalar locals 776; min/max stored before the end copy 587 (same code). All restored.
-// Round 10 (lane 10): rotated position kept in its own vector 650 (frame 0x21ec); rotate helper
-// writing its output directly 894 (frame 0x21c4); offset in place alone 717, with the mode at each
-// use 762 (frame 0x21dc), plus the bit-15 flip 593, plus the counts declared after faces[0] 587
-// (kept; either order); the bit-15 flip alone 761; grouping plane in its own block 650 (same code);
-// count locals renamed 587 (slots unchanged); first loop as `while` with `faces[i++]` 574 (not kept:
-// a respelled loop); the axis through normalize3d 712, plus vector3d_from_points3d 667.
-// Round 8 (lane 10): counts set after faces[0] 716; float component equality 762 (ucomiss, but the
-// cosine products then follow retail's order); dword component equality without the copy 650 (kept);
-// short plane index 698 (test cx); mode read from the definition at each use 705 (registers, loop
-// entry jump and final call as retail, rest worse; retail does read it at each use); rotation in the
-// sine-axis/t*j*i/t*k shape 731 (x87 product as retail), its square and sine-product statement orders
-// 731-740; with the mode at each use 717; matrix local renamed a_/z_ 650/650 (slot unchanged).
-// Earlier: Self-aligned frame 0x2204 versus 0x21dc, definition/output carriers and angle equality homes remain.
-// Earlier: frame 0x2204 versus 0x21dc; definition/output carriers still differ.
-// Group word 866; remaining long 871; first input only 825; second only 878; unsigned plane 891; first plus group 774; first plus remaining 843.
-// From 774: group-first test 753; in-place offset 779; vector return 800; deferred angle copy 808; word edge indices 776.
-// Long emission index 763; tag-pointer rename/lifetime 774/774; group-first plus offset 786; plus long emission 747 (alignment worse).
-// frame 0x2204 versus 0x21dc; definition/output homes and angle equality differ.
-// Native initial face cursor 752; group-search cursor 785; candidate cursor 786;
-// native bounds-component access 753; angle-input memcpy 749; single cosine clamp 803.
-// Alias-free plane memcpy 798; rotated-result memcpy 796; both transfers 798; second angle-input
-// memcpy 872; all copy boundaries 872. Original body and all helpers restored; frame 0x2204 versus
-// 0x21dc and definition/output/equality homes remain.
-// Frame 0x2204/0x21dc, definition/output carriers and angle equality homes remain.
-// Earlier 753 (was 890): frame 0x2204 versus 0x21dc; definition/output carriers still differ.
-// Earlier 749 (was 753): frame 0x2204 versus 0x21dc; definition/output homes and angle equality differ.
-// Round 151: Alias-free pivot helper 753; native axis/offset 796/796; complete rotation row parts/products 788/798; fallback quad memcpy 796; native basis values 796; pivot helper plus row parts 764.
-// frame 0x2204 versus 0x21dc; definition/output homes and angle equality differ.
-// Without parameter-address aliases: reversed equality buffers 796; native plane result 925;
-// rotation pointer result 796; native rotation output reference 796; native angle input 796 (fast).
-// Original complete body and all helpers restored.
-// Alias-free projection-plane/source-matrix/both/orientation-bounds/plane-bounds/matrix-bounds/all/group-plane receivers 892/791/859/791/859/795/892/847 (fast).
-// Original complete body and helpers restored; frame 0x2204/0x21dc, definition/output and angle equality homes remain.
-// Alias-free single angle exit 796; word edge-side predicate 807; unsigned-word list ordinals 773;
-// native mesh reference 796; native rotation-basis references 796 (fast). Original body/helpers restored.
-// Alias-free angle input order 796; rotation output/input first 792/792; plane output first 796;
-// ordinary angle/rotation/plane inline 1168/796/796; all inline 1168. Original body/helpers restored.
-// Round 155: native element references (alias-free), then complete rotation-input value: decoded plane 796; mesh edge 796; decoded plane mesh edge 796; edge endpoints 796; decoded plane edge endpoints 796; mesh edge edge endpoints 796; decoded plane mesh edge edge endpoints 796; rotation input value 1034. All restored.
-// angle-products 781; axis-products 748.
-// sign-products 748; angle-axis-products 805.
-// angle-sign-products 804; axis-sign-products 770.
-// angle-axis-sign-products 795; diagonal-axis-squares 800.
-// Round 180 alias-free scalar names: selected distances, candidate distances, endpoint distances, axis,
-// rotation, angle cosine, all distances, all scalars; scores 796/796/796/796/796/796/796/796 (fast); all
-// restored.
-// Round 354, without inherited parameter-address aliases: promoted signed plane index 788;
-// mode field at every use 796; both 806; shared pivot-offset difference 753; promoted index plus
-// shared offset 716 (kept, plain); mode plus offset 783; all three 787; all with shared normalizer 775.
-// Retain the signed index promotion and existing offset helper; frame 0x2204 and entry carriers remain.
-// Earlier 572 from 587. Shared-axis graph: uninitialized group-scope first/candidate/selected plane declarations in
-// all seven nonempty subsets, then complete plane-role names, 572 each. All writes stay in place.
-// Round 222: complete rotation/sign/angle product operand exchanges in all seven
-// nonempty subsets 572 each; all exchanges with factor-first axis normalization 572.
-// All original products restored; frame remains 0x21e4 versus 0x21dc and rotation spills differ.
-// Round 204: complete rotation input with direct/native result 611/831; direct input plus pivot/axis scale/both 607/607/608; native axis scale 613; native input/result plus pivot/plus scale 760/761. Original whole body and helpers restored.
-// Round 234: complete basis squares/sine/both/cosine pairs/squares+pairs/sine+pairs/all
-// 726/582/601/618/564/631/598; all with count order 597. Squares+pairs kept (plain 564);
-// each repeated part has two uses, every row is uniform and all float trees are preserved.
-// Round 241: Actual emitted-face total short/word/long/dword at secondary pass entry and before initial
-// projection: 735/723/723/723/749/626/626/626. Original outstanding count, face indices and body
-// restored.
-// Round 243: Existing tag record with native signed mode, const/mutable 572/572; actual limit
-// flags byte/word/bool 572 each; tag plus each native flag declaration 572 each. All restored.
-// Round 172: shared grouping/selected plane with short/word/long/dword outstanding total,
-// original first-use lifetime 843/843/840/840; group-entry lifetime 843/843/840/840.
-// Original separate planes and total restored; definition/count/plane homes and rotation spills remain.
-// Round 166: On the exact-frame square/cosine-pair graph, tag/array-count/plane-endpoint lexical
-// roles in all seven subsets 564 each; the uninitialized tag declaration before both scratch
-// arrays 564. Original names, declarations and whole body restored; first tag/count/plane homes
-// still differ.
-// Round 253: native long initial/admission/selection/initial-admission/initial-selection/
-// admission-selection/all/all with emission induction 730/767/710/765/707/781/779/756.
-// Original signed short induction web, addressed counts and complete body restored.
-// Round 236: complete square lifetimes before angle/before sine/between sine-cosine, reversed
-// cosine-pair/square orders, early-square pair combinations and six-part names
-// 617/607/564/611/564/611/583/564; all restored.
-// Round 387: Negative/positive decoded-plane native setters, uniform per-use tag lookup and combinations 581/798/814/785/741/851/820/820; complete squared-axis sum included last. All restored.
-// Round 221: native basis/rotation/both/position/basis-position/rotation-position/all setters
-// 726/564/726/560/717/560/733; all plus axis setter 592. Four-point position gains rejected;
-// original basis, complete rotation copy, matrix position and body restored.
-// Round 262: actual distance/construction inline/noinline call summaries, separately
-// and all four pairs 758/564/564/564/758/758/564/564. Original declarations, private
-// helpers and body restored; definition/count/plane homes and rotation spills remain.
-// Round 178: complete-vector memcmp 771; with decoded-output-first copy 774;
-// result-first angle 770; both 776; with the complete rotation-result setter
-// 771/774/770/776. Original equality, plane and rotation producers restored.
-// Round 273: independent first/candidate/selected plane declarations at function entry,
-// seven subsets 564 each; all three plus the quad declaration at entry 564. Original
-// declarations and complete body restored; definition/count/plane homes still differ.
-// Round 38: Staged cross product, with cross lifetime local/group and sign expression/branches,
-// 559/559/559/559 fast at 3631 bytes, frame 0x21e4; each with common angle result 618
-// at 3632 bytes. Five-point best rejected; original cross call, angle helper and body restored.
-// Round 420: present-first-face region 564; missing-candidate continue 564; present-first-face region +
-// missing-candidate continue 564; ordered geometry rejection guards 564; present-first-face region +
-// ordered geometry rejection guards 564; missing-candidate continue + ordered geometry rejection guards
-// 564; present-first-face region + missing-candidate continue + ordered geometry rejection guards 564;
-// present-first-face region + missing-candidate continue + ordered geometry rejection guards + single
-// angle result 564. Original body restored.
-// Round 429: exact-frame count order 563 (one-point gain rejected); edge fields at use 694;
-// both 694; complete group-owned selection workspace 769; count/workspace 768; edge/workspace
-// and all three 790/790; all with ring anchor at use 707. Original body restored.
-// DL round 206: selected edge direction at acceptance 647; with early pivot offset 633;
-// with native point setter 648; early offset and point setter 682; those four with
-// the staged shared cross product 647/633/648/682. Frames shrink to 0x21d4/0x21cc;
-// original endpoints, pivot timing, helper operations and complete body restored.
-// Existing plane/angle/normalizer boundaries, seven subsets, then all with staged cross:
-// 704/594/727/669/726/660/742/755. Original complete executable source restored.
-// J218: Current exact-frame ordered-distance result/accepted endpoint setters/rotation-entry pivot, seven subsets, then native transform value: 639/596/675/576/671/688/756/724. Original complete body restored.
-// Round 489: plain normal negation / axis scaling / rotation component loops, seven
-// subsets 589/552/564/603/589/594/559; all with short component ordinals 1157.
-// Keep only the axis scaling loop, confirmed by plain check at 552; other producers restored.
-// On the retained axis loop: staged cross / face count first / both 552 each; all restored.
-// Round 452: Selected endpoints retained as word/long vertex indices, point pointers or edge-and-side
-// identity; native points after selection, then field reads at use: 718/698/675/742/639/665/759/692. Original
-// endpoint copies, helper boundaries and complete body restored; tag/count/plane homes and rotation spills
-// remain.
-// Round 454: Private plane/angle/rotation expansion-local and parameter role names in subsets
-// 1..7, then all with tag-role names, 552 each. Original helper names and complete executable
-// source restored; tag spill +0xb4 versus +0x94, count/plane homes and rotation spills remain.
-// Round 239: Both accepted endpoint copies before the disjoint selected-plane output, with endpoint
-// order, distance-store priority and pre-emission total decrement combinations, 683/683/683/683/785/785/786/786.
-// Original endpoint/plane/total order and whole body restored; tag/count/plane homes and rotation spills remain.
-// M288: Long/short edge side on long axis induction 677/637; dword induction
-// 677/637; short induction 664/668; byte induction 664/668. All on the retained
-// exact-frame axis-loop graph; original predicate, induction and complete body restored.
-// Round 513: Bounded first-face for-loop consumes its ordinal in the array argument;
-// short/word/long/int with original count order 539/609/741/741, face-count first
-// 539/608/741/741. Keep the signed-short original-order form, plain 539 at 3647 bytes;
-// face load now precedes count-pointer setup. Tag/count/plane homes and rotation spills remain.
-// Round 462: complete mode/radius/projection-plane input ownership, all seven subsets
-// 742/821/797/872/875/898/846; all with chained output counters 846. Original observations,
-// copies and body restored; exact frame, tag/count/plane homes and rotation spills remain.
-// Round 309: Scalar bitwise angle equality ikj/jik/jki/kij/kji 556/587/589/558/556;
-// operand-symmetric ijk/kji 555/557; mismatch-owned angle evaluation 552.
-// Original private angle gate, complete body and alias-safe rotation helper restored; tag/count/plane homes remain.
-// M293: Consumed grouping-plane, selection metadata, basis scalar phase scopes, seven subsets,
-// then all with initial face-count phase closed:
-// 552/552/552/552/552/552/552/552. Original complete executable source restored.
-// AC477: Two native sorted endpoint-distance homes, producer direction, exchange-slot scope and
-// coherent near/far names: eight forms 793 each (reduced control 795; full 539). Two-point leads
-// rejected; original distance graph, body and helpers restored. Tag/count/plane homes remain.
-// Round 326: Complete old-bound snapshots/result branches/upper-first publication,
-// subsets 1-7, then reversed observation order: fast 778/808/790/779/778/809/790/790
-// against unchanged fast 795. Bounds snapshots plain 574 at 3616/3647, versus
-// opening plain 539/3647; rejected. Original body and every helper restored;
-// tag/count/plane homes and rotation spills remain.
-// DH round 290: unconditional decoded plane owned by native value or destination,
-// scalar fields/plain vector loop, then each with common angle result:
-// 896/897/753/753/864/898/737/739. All regress; original decoders, angle gate and body restored.
-// Round 532: native axis/bound-pair/up-component cursors, seven subsets and all with short
-// orientation ordinal: fast 779/771/802/793/779/771/809/873 versus unchanged fast 795.
-// Minimal axis/bounds cursors plain 574/591 at 3631/3599 bytes versus full 539/3647; both rejected.
-// Original indexed component loops, complete body and all helpers restored; tag/count/plane homes remain.
-// Round 330: sequential outer/inner signed-short ordinal and candidate/selected-plane
-// storage subsets 1-7, then all with bound-first search, fast 771/780/781/762/822/807/774/770. Original body restored;
-// first grouping plane stays independent; tag/count/plane homes remain.
-// Plain confirmation: shared candidate/selected plane 754 at 3609 bytes; shared inner
-// ordinal 705 at 3599. Both regress against 539; original body and every helper restored.
-// Round 372: first-present-face searches ending with break, short/word/int/long, then separate
-// bounded scans: fast 779/803/776/776/810/792/780/780 versus control 795.
-// NOT kept: retail prologue/frame lost; original body restored, tag/count/plane homes remain.
-// P274: Complete vector-return rotation producer with native input/component loop/entry basis
-// declarations, eight calibrated forms 575/842/571/842/575/842/571/842 (control 539).
-// Original helper and body restored; tag/count/plane homes and rotation spills remain.
-// AC486: Outstanding total decremented at outer-group completion, short/long/word/dword
-// 771/793/771/804; total also owns phase admission 771/794/771/805 (fast).
-// Original total, decrement, admission and body restored; tag/count/plane homes remain.
-// Ordinary outer-group decrement 746 at 3647 bytes versus full 539: NOT kept; fast lead was not confirmed.
-// Round 490: Native initial/group-candidate/selection-emission ordinal role names,
-// seven subsets tie fast 795; complete names with entry-owned initial zero 787.
-// Minimal initial-zero ownership also 787 fast but 544 plain versus full 539: NOT kept.
-// Original body/helpers restored; tag/count/plane homes remain.
-// Y539: Complete decoder output reference/pointer return/reference return/value return,
-// forced then ordinary inline: fast 795/795/795/875/795/795/795/963 against control
-// 795 (full 539). Every peer score agrees with its preview. Original decoder, plane
-// homes and body restored; native value returns move extent away from retail.
-// m3 lane 11 r60 (plain): tag pointer and face count renamed (zz_/a_ prefixes, diagnostic) 539, same slots: names
-// do not order these homes; the decal type read once into a `short type` used at its five uses 741; the quad
-// declared at the group's top 539; the first plane declared at the group's top 539; both counts declared above
-// the face arrays 539 (all same code).
-// AC495: Existing shared plane decoder at first/candidate/selected sites, masks 1/2/4/3/5/6/7,
-// 539/723/539/723/539/723/723; all with existing axis normalizer 715. Complete provider
-// preview agrees with full 539. Original decoders, helper and complete body restored; tag/count/plane homes remain.
-// Lane 17 r39 (plain): the definition renamed 539; the first loop's face read into a one-use local with the
-// index incremented before the call 528 (retail's `inc esi` ahead of the pushes; NOT kept: one-use local, no
-// match); the two counts declared face first 539; the definition declared ahead of the arrays 539; the quad
-// declared at the top of the group pass 539; the first loop as a do/while 562 (3631 bytes). Body restored.
-// AC497: Complete decoded-plane/rotation-result/fallback-quad memmove boundaries,
-// subsets 1/2/4/3/5/6/7, then plane+rotation memmove with fallback memcpy:
-// 742/592/803/741/781/819/826/741. NOT kept: all regress or move frame/extent away
-// from retail; original copies, complete input-before-output helper and body restored.
-// Round 67 (m3 lane 10, plain; `--fast` builds this body differently, 795 on unchanged source): the outer do-while
-// as `while (remaining > 0)` 545 (3631 bytes); the first plane decoded after the face is taken 758; the quad
-// branch inverted (fallback copy first) 574; the first loop stepping `++i` with `faces[i]` 552; the angle test as
-// `angle <= maximum` 539 (same code).
-// AC520: Complete signed-distance boundaries, real/double, immediate/paired fabs and
-// ordering-result forms: 539/533/539/533/831/843/831/843. NOT kept: six-point leads
-// grow frame to 0x21e4; double forms lose the native prologue; original body/helpers restored.
-// AC522: Complete selected-edge acceptance bool/byte/short/long, then
-// complementary rejection 533/533/533/533/606/606/606/606. NOT kept: six-point lead below
-// gate and frame 0x21e4 versus 0x21dc; original complete body restored.
-// Y566: Float sine/cosine/inverse-cosine API families 1/2/4/3/5/6/7, then
-// float sine/cosine with a double angle: 539/539/562/539/582/582/570/840.
-// Original complete body and helpers restored; tag/count/plane homes and rotation
-// spills remain. Float inverse cosine shortens below retail; wide angle loses the prologue.
-// J250: Complete decoder/angle/alias-safe rotation formal-reference contracts,
-// seven subsets then ordinary complete expansion, 539 each. NOT kept: tag/count/plane
-// homes and rotation spills remain; original helpers and body restored. All rotation
-// inputs still precede the first output store. Shared-angle sum changes were not applied.
-// Y584: Axis normalizer numeric-length result, zero-default/branch-owned with
-// bool/byte/short/long epsilon admission: 548 each. NOT kept: frame 0x21e4
-// and extent 3631 lose retail 0x21dc/3647; original full body and helpers restored.
-// AC524: Complete bitwise normal identity bool/byte/short/long, then complementary
-// mismatch results, 535 each at 3647 bytes. NOT kept: four-point gain below eight;
-// original helper and complete body restored; tag/count/plane homes and rotation spills remain.
-// AC526: Complete normalized-axis admission bool/byte/short/long, then complementary
-// rejection results, 533 each at 3647 bytes. NOT kept: six-point lead below eight and
-// frame grows to 0x21e4; original body/helpers restored; tag/count/plane homes remain.
-// AC529: Complete forward-edge role, bool/byte/word/long direct then false-default publication:
-// 555/555/621/578/624/624/624/630. NOT kept: no equality or gain; native tag/count/plane/topology homes remain.
-// AC535: Complete candidate-plane grouping acceptance, positive then complementary
-// bool/byte/short/long: 529/529/529/529/531/531/531/531 at 3647 bytes. NOT kept:
-// frame grows to 0x21e4 versus native 0x21dc; original body/helpers restored.
-// F393: Existing decoder masked plane ordinal long/dword/int/word, then sign-bit decision bool/byte/short/long:
-// 539/539/539/574/736/736/736/574. NOT kept: no byte match; original complete body/helpers restored;
-// native tag/count/plane homes and rotation spills remain.
-// DH372: Partial angular/first-distance grouping decisions, bool/byte/short/long,
-// 529 each at 3647 bytes. NOT kept: one-use outcomes are unmatched and enlarge the
-// native 0x21dc frame to 0x21e4; original body/helpers restored, tag/count/plane homes remain.
-// Round 56 (m3 lane 15, plain; masked = aligned diff with stack offsets and registers masked, 360 here; --fast stays unfaithful, one-link harness 783, masked 378):
-// retail's rotation is 0x171d90's and 0x1546f0's shape. Squares before the trig values, pairs k-j, k-i, j-i, rows in forward/left/up order 671 (3615 B, masked 243);
-// `t * k` shared, rows in retail's visit order, position rotated in place 583 (3631 B, masked 254); pairs j-i, k-i, k-j, retail's visit order 679 (3632 B, masked 264);
-// 0x1546f0's statements, squares j, k, i, trig after 607 (3663 B, masked 303), squares i, j, k 607 (3663 B, masked 294); `t * k` shared, rows forward, left j/i/k, up k/i/j
-// 648 (3647 B, masked 270); matrix3x3 basis with accumulating rotate rows in place 646 (3647 B, masked 384). All but the first change the frame (+0x7), which moves every home; the first keeps it, 32 bytes short. Harness: accumulating rows
-// (`real i = up.i*k; i += left.i*j; ...`) as retail's spill pattern suggests, with or without an in==out copy, m397-423; 241 + 151 + 482 + 304 random basis forms best masked 258.
-// T57: Accepted endpoint coordinate-array transfers, long/short/dword/word ordinals,
-// paired then separate loops
-// 547/541/547/541/539/574/539/574. NOT kept: no exact or qualifying structural gain; original complete body restored.
-// T59: Native matrix3x3 rotation basis, original/group lifetime, original/complete input
-// capture and separate/matrix-position pivot: 536/661/585/600/536/661/585/600.
-// NOT kept: three-point lead is below eight and matrix grouping is unmatched; other forms
-// lose native frame/extent. Original basis vectors, alias-safe helper and whole body restored.
-// P351: Angle first/final clamp bound-comparison truths in bool/byte/short/long:
-// 566/566/566/566/611/611/611/611. NOT kept: no byte match; tag/count/plane homes and rotation spills remain.
-// Original complete body and existing helpers restored.
-// Y606: Outstanding total before signed phase admission, short/int/long/dword,
-// flags rejection then nested flags admission: 538/763/763/763/538/763/763/763.
-// NOT kept: one-point native gain; wider totals lose native frame/extent. Original body restored.
-// F396: Complete normal-identity reduction, Boolean AND and full-word XOR/OR, long/int/short/word ordinals: 780/780/803/803/715/715/742/742.
-// NOT kept: no byte equality; native short-circuit identity, tag/count/plane homes and rotation spills remain. Original complete body and helpers restored.
-// DH379: Two-consumer distance limit after angle/after plane/before candidate/at group,
-// mutable and immutable: 539/539/726/726/792/792/791/791. NOT kept: native production ties,
-// earlier lifetimes regress; original observations, helpers and complete body restored.
-// DH383: Complete parallel near/far conditional/default/branch producers retain four original distances:
-// 614/614/646/645/540/614/634/634. NOT kept: no equality or gain; several lose native frame or extent.
-// Original four-value sort, tag/count/plane homes, all helpers and entire body restored.
-// DH385: Entry output-counter native memset/first-face memcpy producers, seven subsets,
-// then first-face memmove: 562/562/539/566/562/562/566/789. NOT kept: no gain or tag-home
-// recovery; original scalar counters, face publication, all helpers and complete body restored.
-// Round 108 (m3 lane 9, plain; masked = aligned with stack offsets and registers masked, baseline 496): `matrix.scale = 1.0f;`
-// before the position 535 (masked 469); `short remaining = secondary_count;` before the guard, tested there 539; the counts
-// declared face count first 535 (re-measure); `sign * decal_normal_angle_17fd20(...)` 535 (same code); the edge's min/max as two
-// ternaries 613 (re-measure of DH383's conditional producers, 614); the axis scaled `inverse * axis.i`, `axis.j * inverse`,
-// `axis.k * inverse` for the component loop 559; the edge side as `long reverse` 646 (3631 B).
-// Retail's offset rotation writes each partial sum to +0x10 and reloads it: a register-pressure spill, not a source form.
-// M3 lane 3 r225 (plain; base 535, aligned [exact, stack-masked, register-masked] [676, 501, 366]; the first ~400 instructions agree
-// once stack offsets and registers are masked, apart from the first loop's index increment and the secondary-count store): the axis
-// scale through vector3f_scale with the named inverse 559 (3631 bytes) [679, 471, 348]; with 1.0f / length written in the call 568
-// (3631) [674, 468, 341]; as three `*=` statements 559 (3631); the three diagonal terms as (1 - square) * cosine + square 535 (same
-// code); `remaining` declared under the flags test and tested before the do-while 534 (retail's store ahead of the jle, one point,
-// not kept). Lead: retail loads 1.0f into xmm0 before the reciprocal and reuses it for the sign, the clamp and every 1 - x of the
-// rotation (ours reloads the constant at each use), and it spills the k * k, j * sine and i * sine products (i * sine through x87),
-// so the rotation block's register pressure differs, not its statement order.
-// m3 lane 12 r106 (plain; fast gives 834 on the unchanged body here): start/end and the selected plane at function
-// scope 535 (same code); face_count declared before secondary_count 535 (retail's store order for the two counts,
-// slots unchanged); the first plane at function scope 535; the selected plane alone 535; start/end alone 535 (all
-// the same frame homes: scope and declaration order do not move a slot in this body).
-// MiniMax H (11-11): no new form, no lower score (535 plain, 834 on the reduced image): the frame is 0x21d8 against
-// retail's 0x21dc and the definition pointer, the count and the zeroed word still sit in other slots than retail's,
-// so every row after the first loop stays shifted.
-// MiniMax D (11-10): no new form, no lower score: the definition pointer, the count and the zeroed word
-// still sit in other frame slots than retail's (0x94, 0x20 and 0x54 against our 0xb4, 0x18 and 0x4c).
-// Round 187 (m3 lane 4, plain): the edge walk started from `first_edge` (edge_index copied from it) 535 (same code); the
-// angle limit named once ahead of the candidate loop 751 (3679 bytes); the endpoint vertices named as vertex pointers 535
-// (same code); the endpoint vertex indices named, the vertex array indexed at each use 691 (3615 bytes); the endpoint
-// addresses written in the distance calls and the two copies 664 (3631 bytes). Lead from that last form: the i term of
-// both inlined plane distances then loads the plane first (`fld [eax + 0x44]; fmul [ecx]`) as retail does; with the
-// point pointers ours loads the point first there.
-// M3 lane 10 r92 (plain, the file's other eight functions unchanged in each; fast 834 on unchanged source; base 535, aligned 672,
-// masked 355): nothing kept. The rotation's sine products named sine_i/j/k (re-measure of round 234's form) 569 (3663 bytes, masked
-// 384); `one_minus_cosine * axis.k` named once for both k pairs (retail spills that product at +0xec) 536 (3663 bytes, masked 328);
-// both 589 (3663 bytes); the sign as `-1.0f` set to 1.0f in an if 536 (masked 349); the squares computed k, i, j (retail's order)
-// 537; the rows in retail's visit order (forward i, j, left i, j, forward k, up k, i, left k, up j) 545.
-// m3 lane 14 r89 (plain; fast gives 834 here): `selected_plane` renamed `best_plane` 535 (the 16-byte plane homes
-// stay, ours +0x30/+0x60, retail +0x44/+0x34: names do not order this body's slots); the axis length and normalisation
-// through the existing normalize_inline (its sum order i, k, j is retail's) 650 (first difference +0x7); the four
-// rotations through the existing vector3f_rotate_into_axes with a matrix3x3 basis 573 (3615 B; its rows sum j, k, i
-// and i, j, k where retail's sum k, j, i as the private helper does); quad and matrix declared at the group's scope
-// 535 (same code); the bounds loop reading `matrix.up.n[k]` for the cast 535 (same code). Left: weight-ordered spill
-// homes (names and scopes do not move them) and the rotation block's schedule; rounds 10-12, 56, 92, 108, 187, 225,
-// T59 and DH383 above list its statement orders, named products, helpers and in-place forms, and no untried natural
-// form was found beyond these.
-// M3 lane 11 r99 (plain; the fast check gives 834 here): the group search's test as `i < secondary_count && !group_count` 766
-// (3628 B); the empty-slot `continue` as a nested `if (first_face != NONE) { ... }` 535 (same code); the edge side as
-// `face == edge->faces[1]` 536; the endpoint distance test as `db < da` 535; the candidate loop's empty-slot test as
-// `if (face == NONE) continue;` 535. Code is the same as retail's apart from frame homes and the XMM zero register (ours XMM1,
-// retail XMM2) in the group pass; mapped homes ours -> retail: group count 0xc -> 0x14, first face 0x1c -> 0x10, face count
-// 0x18 -> 0x20, first plane 0x30 -> 0x44, secondary count 0x4c -> 0x54, mesh field spill 0x50 -> 0x68, angle temporary 0x40
-// -> 0x6c, edge base 0xb8 -> 0x90, tag 0xb4 -> 0x94, outer index 0xbc -> 0x88; the candidate plane at 0x70 agrees. Body unchanged.
-// P469: Complete cosine-weight/sine-weight/squared-axis vector producers, seven
-// family subsets then all by plain component loops: 556/676/699/909/583/642/944/567.
-// NOT kept: vector residence/rounding misses native code or frame/extent; original
-// scalar parts, signed loops and complete input-before-output rotation restored.
-// P483: Accepted endpoint memcpy start/end/both, memmove start/end/both, then
-// both endpoints plus fallback quad with either library: 535/535/535/748/749/736/535/810. NOT kept:
-// tag/count/plane homes persist or frame/extent regresses; original whole body
-// and every private helper restored.
-// T104: Accepted-face selection/emission cursors, original-count then actual-end bounds,
-// separate/both/mixed phases: 667/535/682/660/539/679/671/671. NOT kept: no native
-// tag/count/plane-home recovery or equality; original indexed traversals and full body restored.
-// M3 lane 16 r118 (plain only: the fast image builds this function differently, 834 there): the edge scan's two plane distances
-// and the start/end copies through the vertex address expressions, no named a/b pointers, 664 (3631 B: every distance product then
-// takes retail's operand order, but the vertex addresses come from one base load where retail, like the named pointers, loads it
-// twice); only the distances through the address expressions 640 (3631 B); `faces[j]` read at each use instead of the `face` local
-// 533 (only change: the first distance's i term becomes retail's plane-first `fld [plane.i]; fmul [a.x]`; 2 points, not kept); that
-// with first_edge declared first 533 (same code); a symbol-count phase scan on that form, 1..7 placeholder locals, 536/535/570/699/
-// 702/568/533 (the phase moves homes and lengths here as well as operand orders). The second distance's i term and the stack
-// homes (group count +0xc against retail +0x14, face count +0x18/+0x20, secondary count +0x4c/+0x54) remain. `faces[j]` at each
-// use with the second distance and the end copy through the vertex address expression (no named `b`) 663 (3631 B).
-// P491: Float axis-root/paired endpoint-absolute/length-admission API families, seven
-// subsets then complete standard overloads: 529/574/529/565/570/565/539/535. NOT kept: no native tag/count/plane
-// home equality; six-point best enlarges frame to 0x21e4 and misses the keep margin.
-// Original APIs, alias-safe rotation and complete body restored.
-// P493: Complete diagonal square-complement and cosine-contribution parts,
-// ordinary/immutable at each producer or before basis publication:
-// 568/568/568/568/569/569/569/569. NOT kept: all regress and shorten away from
-// retail; tag/count/plane homes and rotation spills persist. Original body
-// and every existing helper restored; calibrated with the arccosine provider.
-// m3 lane 4 r199 (plain with the file's nine functions; the others stay at their baseline counts). Apart from the listed
-// first-loop increment (retail's `inc esi` among the pushes, lane 17 r39's one-use form 528), the code is retail's and only
-// the spill homes differ; lane 11 r99's map shows three of them in exactly reversed order (retail outer index 0x88, edge
-// base 0x90, tag 0x94; ours tag 0xb4, edge base 0xb8, outer index 0xbc) and first face/group count swapped (retail
-// 0x10/0x14, ours 0x1c/0xc). New: the angle helper's clamp through the existing PIN_126660 on the dot (the macro whose
-// re-evaluated argument matched 0x1e9ce0 this round) 560 (3631 B); the edge read through `mesh->edges[edge_index]` at
-// each use 673 (3615 B); `real tolerance = projection->radius * 0.05f;` for the two tests 746 (3679 B); the face-plane
-// helper reading `mesh->planes[index & 0x7fff]` at each use 783, copying the plane and negating it in place 770. Retail's
-// bounds loop is unrolled with unconditional stores, as the ternaries give.
-// M3 lane 15 r89 (plain; fast 834): the private rotate helper reading its input into three scalars and writing each row
-// straight to the output 628 (3551 B); that with the offset computed into the matrix position, rotated in place and the start
-// added with `+=` 672 (3535 B); the angle clamp as if/else-if statements 535 (same code); one `plane` pointer for both edge
-// distances 568 (3631 B); a matrix3x3 basis with all four rotations through the existing function_2477b1 577 (3616 B).
-// M3 lane 14 r100 (plain each; base 535): `face_count` declared before `secondary_count` 535 (the two opening stores then run
-// in retail's order, face count first; only their homes differ); on that, the first loop's face read into a one-use local
-// ahead of the call (`long face = faces[i++];`, lane 17 r39's form) 524 (the first loop is then retail's but for the homes:
-// `inc esi` among the pushes; one-use local, so match-only); `selected_plane` declared before `selected_face` 535;
-// `first_plane` declared at the group loop's top 535; `group_count` declared beside `remaining` and zeroed in the loop 535.
-// Declarations and scopes do not move the homes (tag 0xb4/retail 0x94, first plane 0x30/0x44, group count 0xc/0x14).
-// Also: the group pass as `if (flags) { short remaining = secondary_count; while (remaining > 0) {...} }` (no separate
-// count test) 534 (the `remaining` store then sits before the `jle` as retail's; the only change); the first loop as a
-// plain `for (...; i++)` with `faces[i]` 548; `definition` declared ahead of the two arrays 535.
-// P568: Standard bitwise range identity dword/long/word/byte 793/793/793/752;
-// explicit equality predicates 729/729/729/729. NOT kept: no native tag/count/plane
-// home or rotation-spill recovery; original helpers and input-before-output captures restored.
+PRIVATE __forceinline void decal_matrix3x3_rotation_17fd20(matrix3x3 *m, vector3f const *axis, real sine, real cosine)
+{
+	vector3f squares;
+	squares.i = axis->i * axis->i;
+	squares.j = axis->j * axis->j;
+	squares.k = axis->k * axis->k;
+	vector3f sine_axis;
+	sine_axis.i = axis->i * sine;
+	sine_axis.j = axis->j * sine;
+	sine_axis.k = axis->k * sine;
+	m->forward.i = (1.0f - squares.i) * cosine + squares.i;
+	m->left.i = (1.0f - cosine) * axis->j * axis->i - sine_axis.k;
+	m->forward.j = (1.0f - cosine) * axis->j * axis->i + sine_axis.k;
+	m->left.j = (1.0f - squares.j) * cosine + squares.j;
+	m->up.i = (1.0f - cosine) * axis->k * axis->i + sine_axis.j;
+	m->forward.k = (1.0f - cosine) * axis->k * axis->i - sine_axis.j;
+	m->up.k = (1.0f - squares.k) * cosine + squares.k;
+	m->up.j = (1.0f - cosine) * axis->k * axis->j - sine_axis.i;
+	m->left.k = (1.0f - cosine) * axis->k * axis->j + sine_axis.i;
+}
+
+PRIVATE __forceinline void decal_transform_rotation_17fd20(transform4x3f *matrix, vector3f const *axis, real sine, real cosine)
+{
+	matrix->scale = 1.0f;
+	decal_matrix3x3_rotation_17fd20(&matrix->rotation, axis, sine, cosine);
+	matrix->position.z = 0.0f;
+	matrix->position.y = 0.0f;
+	matrix->position.x = 0.0f;
+}
+
 // @retail 0x17fd20
 void function_17fd20(s_decal_mesh_view const *mesh, long tag_index,
 	s_decal_output_17dd80 *output, s_decal_projection_17fd20 *projection, s_decal_placement const *placement)
@@ -912,17 +550,18 @@ void function_17fd20(s_decal_mesh_view const *mesh, long tag_index,
 	output->polygon_count = 0;
 	output->vertex_count = 0;
 	faces[0] = placement->unknown50;
-	short secondary_count = 0;
 	short face_count = 1;
+	short secondary_count = 0;
 	for (short i = 0; i < face_count;)
 	{
-		function_17dd80(mesh, &projection->quad, output, faces[i++], true, projection->radius,
+		long face = faces[i++];
+		function_17dd80(mesh, &projection->quad, output, face, true, projection->radius,
 			*(short const *)(definition + 2), faces, &face_count, secondary, &secondary_count);
 	}
-	if ((byte)g_444a38[*(short const *)(definition + 2)].flags && secondary_count > 0)
+	if ((byte)g_444a38[*(short const *)(definition + 2)].flags)
 	{
 		short remaining = secondary_count;
-		do
+		while (remaining > 0)
 		{
 			short group_count = 0;
 			for (short i = 0; !group_count && i < secondary_count; ++i)
@@ -930,13 +569,15 @@ void function_17fd20(s_decal_mesh_view const *mesh, long tag_index,
 				long first_face = secondary[i];
 				if (first_face == NONE)
 					continue;
+				short j;
+				long face;
 				plane3f first_plane;
 				decal_face_plane_17fd20(mesh, first_face, &first_plane);
 				faces[group_count++] = first_face;
 				secondary[i] = NONE;
-				for (short j = i + 1; j < secondary_count; ++j)
+				for (j = i + 1; j < secondary_count; ++j)
 				{
-					long face = secondary[j];
+					face = secondary[j];
 					if (face != NONE)
 					{
 						plane3f plane;
@@ -954,9 +595,9 @@ void function_17fd20(s_decal_mesh_view const *mesh, long tag_index,
 				real selected_minimum, selected_maximum;
 				point3f start, end;
 				plane3f selected_plane;
-				for (short j = 0; j < group_count; ++j)
+				for (j = 0; j < group_count; ++j)
 				{
-					long face = faces[j];
+					face = faces[j];
 					long edge_index = mesh->faces[face].first_edge;
 					long first_edge = edge_index;
 					do
@@ -970,8 +611,8 @@ void function_17fd20(s_decal_mesh_view const *mesh, long tag_index,
 						real minimum, maximum;
 						if (da > db)
 						{
-							minimum = db;
 							maximum = da;
+							minimum = db;
 						}
 						else
 						{
@@ -982,9 +623,9 @@ void function_17fd20(s_decal_mesh_view const *mesh, long tag_index,
 						{
 							decal_face_plane_17fd20(mesh, face, &selected_plane);
 							start = *a;
-							end = *b;
 							selected_minimum = minimum;
 							selected_maximum = maximum;
+							end = *b;
 							selected_face = face;
 						}
 						edge_index = edge->next_edges[reverse];
@@ -992,51 +633,26 @@ void function_17fd20(s_decal_mesh_view const *mesh, long tag_index,
 				}
 				vector3f axis;
 				vector3d_from_points3d(&start, &end, &axis);
-				real length = (real)sqrt(axis.j * axis.j + axis.k * axis.k + axis.i * axis.i);
-				if (!(fabs(length) < 0.0001f))
-				{
-					real inverse = 1.0f / length;
-					for (long component = 0; component < 3; ++component)
-						axis.n[component] *= inverse;
-				}
-				else
-					length = 0.0f;
 				s_decal_quad_17d9a0 quad;
-				if (length > 0.0f)
+				if (normalize3d(&axis) > 0.0f)
 				{
 					vector3f cross;
 					cross3f(&selected_plane.n, &projection->quad.plane.n, &cross);
-					real sign = cross.i * axis.i + cross.k * axis.k + cross.j * axis.j < 0.0f ? 1.0f : -1.0f;
+					real sign = dot3f(&cross, &axis) < 0.0f ? 1.0f : -1.0f;
 					real angle = decal_normal_angle_17fd20(&selected_plane.n, &projection->quad.plane.n) * sign;
 					real sine = (real)sin(angle);
 					real cosine = (real)cos(angle);
-					real one_minus_cosine = 1.0f - cosine;
-					real square_i = axis.i * axis.i;
-					real square_j = axis.j * axis.j;
-					real square_k = axis.k * axis.k;
-					real cosine_j_i = one_minus_cosine * axis.j * axis.i;
-					real cosine_k_i = one_minus_cosine * axis.k * axis.i;
-					real cosine_k_j = one_minus_cosine * axis.k * axis.j;
-					vector3f forward, left, up;
-					forward.i = square_i + (1.0f - square_i) * cosine;
-					forward.j = cosine_j_i + axis.k * sine;
-					forward.k = cosine_k_i - axis.j * sine;
-					left.i = cosine_j_i - axis.k * sine;
-					left.j = square_j + (1.0f - square_j) * cosine;
-					left.k = cosine_k_j + axis.i * sine;
-					up.i = cosine_k_i + axis.j * sine;
-					up.j = cosine_k_j - axis.i * sine;
-					up.k = square_k + (1.0f - square_k) * cosine;
+					transform4x3f rotation;
+					decal_transform_rotation_17fd20(&rotation, &axis, sine, cosine);
 					transform4x3f matrix;
-					vector3f offset;
-					vector3d_from_points3d(&start, &projection->matrix.position, &offset);
-					decal_rotate_vector_17fd20(&forward, &left, &up, &offset, &offset);
-					decal_rotate_vector_17fd20(&forward, &left, &up, &projection->matrix.forward, &matrix.forward);
-					decal_rotate_vector_17fd20(&forward, &left, &up, &projection->matrix.left, &matrix.left);
-					decal_rotate_vector_17fd20(&forward, &left, &up, &projection->matrix.up, &matrix.up);
-					matrix.position.x = offset.i + start.x;
-					matrix.position.y = offset.j + start.y;
-					matrix.position.z = offset.k + start.z;
+					vector3d_from_points3d(&start, &projection->matrix.position, (vector3f *)&matrix.position);
+					decal_rotate_vector_17fd20(&rotation, (vector3f *)&matrix.position, (vector3f *)&matrix.position);
+					decal_rotate_vector_17fd20(&rotation, &projection->matrix.forward, &matrix.forward);
+					decal_rotate_vector_17fd20(&rotation, &projection->matrix.left, &matrix.left);
+					decal_rotate_vector_17fd20(&rotation, &projection->matrix.up, &matrix.up);
+					matrix.position.x += start.x;
+					matrix.position.y += start.y;
+					matrix.position.z += start.z;
 					matrix.scale = 1.0f;
 					function_17d9a0(&matrix, (real const *)&projection->bounds, &quad);
 					for (long k = 0; k < 3; ++k)
@@ -1048,14 +664,14 @@ void function_17fd20(s_decal_mesh_view const *mesh, long tag_index,
 				}
 				else
 					quad = projection->quad;
-				for (short j = 0; j < group_count; ++j)
+				for (j = 0; j < group_count; ++j)
 				{
 					function_17dd80(mesh, &quad, output, faces[j], false, projection->radius,
 						*(short const *)(definition + 2), 0, 0, 0, 0);
 				}
 				remaining -= group_count;
 			}
-		} while (remaining > 0);
+		}
 	}
 }
 
@@ -1217,7 +833,12 @@ PRIVATE __forceinline void decal_vector_17ef10(transform4x3f const *m,
     out->k = m->up.k * z + m->left.k * y + m->forward.k * x;
 }
 
-// score 987 (was 1005): a mask test read as a field bit (TEST_FIELD_BIT) gives retail's load-and-shift; the rest still differs.
+// score 967 (was 988 at r914): retail keeps a bool result set true at entry in a dead argument home (0x17ef59) and returns it at the
+// success exit (0x17fcc6) while both failures return 0, so the texture failure clears `result` and the projection is built only
+// when it holds. Earlier: a mask test read as a field bit (TEST_FIELD_BIT) gives retail's load-and-shift; the rest still differs.
+// Score 966 in a full build with stand-in SDK headers (was 987): the result is a bool set true at entry (retail stores
+// 1 into a dead argument home at 0x17ef59 and reads it back at the success exit), the texture failure clears it, and
+// the 0x17d9a0 call and the orientation stores run under if (result).
 // @retail 0x17ef10
 bool function_17ef10(transform4x3f const *transform, long tag_index,
     s_decal_placement const *placement, vector3f const *direction, real radius,
@@ -1226,6 +847,7 @@ bool function_17ef10(transform4x3f const *transform, long tag_index,
 {
     s_decal_definition_17ef10 const *definition =
         (s_decal_definition_17ef10 const *)g_4e3b44[tag_index & 0xffff].bytes;
+    bool result = true;
     point3f position = placement->position;
     if (transform)
     {
@@ -1468,14 +1090,17 @@ bool function_17ef10(transform4x3f const *transform, long tag_index,
             _mm_prefetch((char const *)data->texture, _MM_HINT_T0);
             if (!texture_cache_bitmap_get_texture((s_bitmap_data *)data, 2, 0.0f)
                 && !function_12ce00((s_bitmap_data *)data, 2, 0.0f))
-                return false;
+                result = false;
         }
     }
-    function_17d9a0(matrix, (real const *)&preparation->projection.bounds, &preparation->projection.quad);
-    preparation->projection.orientation_bounds[0] = preparation->projection.orientation_bounds[1] = normal.i;
-    preparation->projection.orientation_bounds[2] = preparation->projection.orientation_bounds[3] = normal.j;
-    preparation->projection.orientation_bounds[4] = preparation->projection.orientation_bounds[5] = normal.k;
-    return true;
+    if (result)
+    {
+        function_17d9a0(matrix, (real const *)&preparation->projection.bounds, &preparation->projection.quad);
+        preparation->projection.orientation_bounds[0] = preparation->projection.orientation_bounds[1] = normal.i;
+        preparation->projection.orientation_bounds[2] = preparation->projection.orientation_bounds[3] = normal.j;
+        preparation->projection.orientation_bounds[4] = preparation->projection.orientation_bounds[5] = normal.k;
+    }
+    return result;
 }
 
 struct s_effect_source;
@@ -1491,7 +1116,7 @@ int __stdcall function_1429d0(transform4x3f const *matrix, long count,
     point3f const *source, point3f *destination);
 
 // @retail 0x17e670
-void function_17e670(s_effect_source *source, point3f const *point, long tag_index,
+void function_17e670(point3f const *point, s_effect_source *source, long tag_index,
     vector3f const *vector, real radius, long unknown0, long unknown1, long unknown2)
 {
     if (!g_46dd48)

@@ -31,7 +31,7 @@ void utf8_string_to_utf16_string(const char *source, word *destination, long des
 long function_1991f0(s_address_table *table, byte const *address);
 long function_199250(s_address_table *table, byte const *address);
 long simulation_watcher_find_machine(const s_simulation_world_owner *watcher, const s_machine_address *address);
-long network_observer_find_channel_by_machine(s_network_observer *observer, const s_session_machine_address *address, long volatile owner);
+long network_observer_find_channel_by_machine(s_network_observer *observer, long owner, const s_session_machine_address *address);
 void function_196470(void);
 void function_196780(void);
 
@@ -42,7 +42,7 @@ static bool results_machine_connected(byte const *address)
 	if (!observer || simulation_watcher_find_machine((s_simulation_world_owner *)g_4cf780,
 		(s_machine_address const *)address) == NONE)
 		return false;
-	long channel = network_observer_find_channel_by_machine(observer, (s_session_machine_address const *)address, 3);
+	long channel = network_observer_find_channel_by_machine(observer, 3, (s_session_machine_address const *)address);
 	return channel != NONE && *(long *)((byte *)observer + channel * 0x528 + 0xa8) == 7;
 }
 

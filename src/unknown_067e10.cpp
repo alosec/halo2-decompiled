@@ -1581,16 +1581,20 @@ static __forceinline bool view_needs_join_buffer(short type)
  return result;
 }
 
-// score 183 (was 183): frame 0x18 agrees; transition scratch, table addressing and cold branches differ.
-// P568: Existing type classifier case returns/order/both 183/183/183; false/true
-// default results 199/214; mixed direct exits 199/214; ordinary inline metadata 183.
-// NOT kept: no transition-argument, embedded-table address or cold-branch repair; original helper restored.
-// P570: Complete timer admission at its producer, positive readiness then waiting complement,
-// bool/byte/short/long: 183/183/183/183/183/183/183/183. NOT kept: no transition-scratch,
-// cold-branch or table-address recovery; original complete body restored.
-// P573: Final player-coverage admission at its producer, positive bool/byte/short/long
-// 188/188/192/193; missing-player complements 188/188/194/193. NOT kept: added
-// result materialization grows code; transition scratch/table base/cold tails remain. Original body restored.
+/* whether the view already carries every player the world holds */
+static __forceinline bool view_has_world_players(c_class_6a600 *world, c_simulation_view *view)
+{
+ dword current = view->player_mask;
+ dword players = function_696f0(world);
+ return (current & players) == players;
+}
+
+/* sets the handle table's +9 flag (its v1 and function_98120 report work only while it is set) */
+static __forceinline void handle_table_enable(c_handle_table_450cd0 *table)
+{
+ table->unknown09 = true;
+}
+
 // @retail 0x6a040
 long function_6a040(c_class_6a600 *world, c_simulation_view *view)
 {
@@ -1600,56 +1604,61 @@ long function_6a040(c_class_6a600 *world, c_simulation_view *view)
  {
   bool ready = view_needs_join_buffer(view->type);
   if (!ready)
+   ready = view_has_world_players(world, view);
+  if (ready)
   {
-   dword current = view->player_mask;
-   dword players = function_696f0(world);
-   ready = (current & players) == players;
+   long id = view->state_id;
+   view->set_state(3, id);
   }
-  if (ready) view->set_state(3, view->state_id);
  }
  state = view->state;
  if (state == 3)
  {
   if (!view_needs_join_buffer(view->type))
   {
-   view->data->unknown39 = true;
-   view->set_state(4, view->state_id);
+   handle_table_enable(&((c_replication_view_storage *)view->data)->handles);
+   long id = view->state_id;
+   view->set_state(4, id);
   }
-  else if (g_510c54->game_time == 0)
-   view->set_state(4, view->state_id);
   else
   {
-   bool available = true;
-   long count = 0;
-   s_view_iterator iterator = {4, 0};
-   c_simulation_view *other;
-   while (world_next_view(world, &iterator, &other))
-    if (other->buffer) count++;
-   if (count >= g_network_configuration.valued08) available = false;
-   long time = *(long *)world->unknown1208;
-   if ((time == NONE || function_75890(time) >= g_network_configuration.valued14) && available)
+   bool ready = false;
+   if (g_510c54->game_time == 0)
+    ready = true;
+   else
    {
-    if (function_862e0(view))
-     view->set_state(4, view->state_id);
-    else
+    bool available = true;
+    long count = 0;
+    s_view_iterator iterator = {4, 0};
+    c_simulation_view *other;
+    while (world_next_view(world, &iterator, &other))
+     if (other->buffer) count++;
+    if (count >= g_network_configuration.valued08) available = false;
+    long time = *(long *)world->unknown1208;
+    if ((time == NONE || function_75890(time) >= g_network_configuration.valued14) && available)
     {
-     long attempts = view->unknown90;
-     *(long *)world->unknown1208 = function_75870();
-     if (attempts >= g_network_configuration.valued10) result = 3;
+     if (function_862e0(view))
+      ready = true;
+     else
+     {
+      long attempts = view->unknown90;
+      *(long *)world->unknown1208 = function_75870();
+      if (attempts >= g_network_configuration.valued10) result = 3;
+     }
     }
    }
+   if (ready) view->set_state(4, view->state_id);
   }
  }
  if (view->state == 4)
  {
-  result = 0;
-  if (view->function_85cb0())
-  {
-   dword current = view->player_mask;
-   dword players = function_696f0(world);
-   if ((current & players) == players)
-    result = 1;
-  }
+  bool complete = view->function_85cb0();
+  if (complete)
+   complete = view_has_world_players(world, view);
+  if (!complete)
+   result = 0;
+  else
+   result = 1;
  }
  if (result == 1)
  {
@@ -1863,7 +1872,13 @@ void function_195e90(void);
 void function_68c00(s_simulation_world_owner *owner, void *definitions,
  s_simulation_distribution *distribution, c_class_6a600 *world);
 
-// score 34 (was 35): retail computes the mode as `xor ebx, ebx; cmp eax, 2; setne bl;
+/* an authority world (state 2 or 4) is set up again from its saved owner, distribution and address, and the
+   simulation's mode follows its state. The states share one arm with no reachable default, as 0x6aee0's switch has
+   for the other two (3 and 5): the only caller, 0x83220, calls this for a world that 0x67e10 reports as an authority
+   (not 3 or 5) and that is not idle (1). Retail's `mov ecx, eax; sub ecx, 2` with no jump after it is what is left of
+   that switch's first case test. */
+// MiniMax S (11-17): no new form, no lower score (34, was 34); about 95 spellings of the mode expression (switches on the state and on state - 2 with two to five cases, dead and live results, ternary and arithmetic forms, inlined helpers and assume arms) left no dead `sub ecx, 2` beside the setne, the lead form `state != 2 ? 4 : state` is retail's code instruction for instruction apart from that five-byte dead subtract (59 at 172 bytes), and the one open origin (an extra argument on the stdcall callee 0x68e20) would change a declaration this lane may not change, so the body stays as it is.
+// score 34 (was 34): earlier 35. Retail computes the mode as `xor ebx, ebx; cmp eax, 2; setne bl;
 // lea ebx, [ebx + ebx + 2]` after a dead `mov ecx, eax; sub ecx, 2` (5 bytes, perhaps
 // left by a lowered switch; no switch tried here gives it), and loads its fields in the
 // order state, owner, +0x14, distribution. Ours computes 4 - 2 * (state == 2) as sete/sub/shl; the rest is the
@@ -1881,25 +1896,58 @@ void function_68c00(s_simulation_world_owner *owner, void *definitions,
 // P573: Immutable saved mode/owner/distribution/local/address/preservation captures:
 // 34/34/34/34/34/34; signed-byte/word preservation 34/51. NOT kept: native state-first,
 // overwritten subtraction and SETNE/LEA remain; word grows. Original complete body restored.
+// M3 lane 5 r191 (fast with 0x83220/0x6aee0/0x68e20, all matched throughout): `long state = world->state;` with
+// `long mode = state != 2 ? 4 : state;` 59 at 172 bytes: LEAD, every instruction is then retail's (state in EAX, owner
+// EBP, xor/cmp/setne/lea into EBX, +0x14 in ECX, the same frame, homes and tail) except retail's dead `mov ecx, eax;
+// sub ecx, 2`, which is missing (the +0x14 load then moves up into the free ECX). `char mode` with `state == 2 ? 2 : 4`
+// 64 at 170 bytes (no `xor ebx, ebx`; from `lea edi` on the same code as retail); `long mode = state == 2 ? 2 : 4` 62
+// at 172 bytes (state in EDX); switch with case 2 and default re-measured 58 (180 bytes, mode in memory); that switch
+// into a `char` 59 (174 bytes); `long mode = world->state;` then a switch overwriting it with 4 for the other states
+// 56 (176 bytes, mode in memory). Retail's dead `sub ecx, 2` is the only dead subtract in the whole retail image; a
+// compile-only screen of about 660 switch, ternary, conditional-overwrite and assume spellings never left one beside
+// a setne, so it is probably a lowered switch the link-time code generator if-converted afterwards.
+// P585: Overlap-safe library transfers at address save/restore, scalar save/restore,
+// preservation byte, owner/distribution captures, complete input and complete transfer graphs:
+// 56/51/81/81/80/79/121/133. NOT kept: no native state/mode recovery; original six-byte
+// transfer, scalar snapshots, calls and full body restored.
+// M3 lane 9 r131 (fast; base 34): new spellings on the state local, all without the dead subtract: a switch with
+// `case 2: mode = state;`, cases 3-5 giving 4 and `default: __assume(0);` 59 (172 B, the lead's code); `state == 2 ? state
+// : 4` 59 (172 B); `mode = 4; if (state == 2) mode = state;` 56 (176 B); a one-case switch (`case 2: mode = state;`,
+// default 4) 58 (180 B, mode in memory). Compile-only screen (about 200 switch shapes: case sets 0-9, merged or separate
+// arms, assume or default, long or char mode, preset or not): every one- or two-case switch lowers to `sub reg, 2; jne`
+// with mode in memory, three or more cases with `__assume(0)` fold to the lead's cmp/setne, none leaves a dead
+// subtract beside a setne. Diagnostic only, reverted: an unused second parameter on the stdcall callee 0x68e20 fed
+// `state - 2` keeps the argument (`add eax, -2; push eax`, 29 at 176 B), so a dropped-argument origin is untested.
+// Also the switch straight on the field (no state local), case 2 giving 2, cases 3-5 giving 4, `default: __assume(0);`
+// 62 (172 B, state in EDX).
 // @retail 0x6ae20
 bool function_6ae20(c_class_6a600 *world)
 {
- long mode = 4 - 2 * (world->state == 2);
- s_simulation_world_owner *owner = world->owner;
- s_simulation_distribution *distribution = world->distribution;
- long local = *(long *)((byte *)world + 0x14);
- s_machine_address address = world->local_address;
- byte preserve = world->unknown2f;
- function_68e20(world);
- if (g_510ca0) g_510ca0 = false;
- g_4e6948->mode = mode;
- g_4cf778 = false;
- function_68c00(owner, (void *)g_4cf784, distribution, world);
- world->local_address = address;
- world->unknown0c = true;
- *(long *)((byte *)world + 0x14) = local;
- function_6a770(world);
- if (preserve) world->unknown2f = true;
+ switch (world->state)
+ {
+ case 2:
+ case 4:
+ {
+  long mode = world->state == 2 ? 2 : 4;
+  s_simulation_world_owner *owner = world->owner;
+  s_simulation_distribution *distribution = world->distribution;
+  long local = *(long *)((byte *)world + 0x14);
+  s_machine_address address = world->local_address;
+  byte preserve = world->unknown2f;
+  function_68e20(world);
+  if (g_510ca0) g_510ca0 = false;
+  g_4e6948->mode = mode;
+  g_4cf778 = false;
+  function_68c00(owner, (void *)g_4cf784, distribution, world);
+  world->local_address = address;
+  world->unknown0c = true;
+  *(long *)((byte *)world + 0x14) = local;
+  function_6a770(world);
+  if (preserve) world->unknown2f = true;
+ }
+  break;
+ default: __assume(0);
+ }
  return true;
 }
 
@@ -2038,44 +2086,22 @@ void simulation_watcher_reset(s_simulation_world_owner *watcher);
 void function_83000(s_simulation_world_owner *watcher);
 void function_195a40(void);
 
-#pragma intrinsic(_ReadWriteBarrier)
-// score 3 (was 3): only the place of the mode read against the flag stores is left.
-// MiniMax C (11-16): score 3 (was 7): naming the game-options pointer splits
-// retail's prologue exactly, but it also moves the world pointer into EAX for
-// the function_68c00 call, so the call stops matching; with the mode read
-// through the global the whole call matches retail instruction for instruction
-// and only the pointer load's place before the two flag stores is left.
-// MiniMax C (11-16): score 7 (was 3): naming the game-options pointer and
-// holding the barrier between the two flag stores and the mode read gives
-// retail's whole prologue and its function_68c00 call setup; what is left is
-// the place of the world load, which comes before the mode comparison here
-// and after it in retail.
-// score 3: only the place of the mode read against the flag stores is left.
-// The two flags are adjacent bytes; this body's bool stores come out as two
-// byte writes. A `*(volatile bool *)&g_4cf771` cast on each forces retail's
-// stores and reaches a byte match, but docs/DECOMPILING.md forbids volatile on
-// a global (and the cast changes the type). Without the cast, naming the
-// pointer (`s_game_options_view *options`) and reading mode before the stores
-// matches the prologue but reorders the function_68c00 argument registers (10);
-// reading mode after the stores, as here, keeps the call and scores 3. Neither
-// an `int mode` nor a single-use `options` local changed that.
-// P568: Actual mode-field reference before/between clears, then without the boundary,
-// field pointer with/without it and direct reads: 23/23/23/23/23/23; distribution
-// initialized from the range 33; named range predicate 45. NOT kept: no exact pointer-load recovery.
-// P570: Entry disable observation supplies both flag clears, bool/byte/short/long,
-// separate then chained: 3/3/20/19/3/3/20/19. NOT kept: no exact pre-clear pointer-load recovery;
-// wider guard homes lengthen. Original complete body and inherited boundary restored.
-// P573: Mode carriers signed byte/short, unsigned byte/short/long: 23/23/24/24/5;
-// explicit distribution arms, nested range, complementary range arms: 33/3/33.
-// NOT kept: width forms alter comparisons/call allocation; result arms grow; native pre-clear pointer load remains.
+// Retail keeps the game-options pointer load ahead of the two flag stores and the
+// mode read behind them: the flags are address-taken, so the stores may alias the
+// field read. Clearing each flag through a reference gives that (the barrier that
+// stood in for it before is gone).
+static __forceinline void flag_clear(byte &flag)
+{
+ flag = false;
+}
+
 // @retail 0x67ee0
 void function_67ee0(void)
 {
  if (!g_4ed39c)
  {
-  g_4cf771 = false;
-  g_4cf772 = false;
-  _ReadWriteBarrier();
+  flag_clear(g_4cf771);
+  flag_clear(g_4cf772);
   long mode = g_4e6948->mode;
   s_simulation_distribution *distribution = 0;
   if (mode >= 4 && mode <= 5)
@@ -2092,7 +2118,6 @@ void function_67ee0(void)
   g_4cf778 = true;
  }
 }
-#pragma function(_ReadWriteBarrier)
 
 
 struct s_player_object_motion

@@ -17,6 +17,7 @@
 //             vertex each.
 // The search state is the caller's class_3048a0 (0x16c bytes), read with the
 // layout port/recovered/havok_convex_search_3048a0.cpp gives it.
+#include "search_flag_3037a0.h"
 #include <math.h>
 #include <string.h>
 #include "convex_pair_2ee2e0.h"
@@ -179,7 +180,7 @@ class class_303360
 {
 public:
 	int function_303360(__m128 const *point, triangle_303360 *triangle, int orient);
-	int function_3037a0(segment_3037a0 *segment, triangle_3037a0 *triangle, int *segment_count, int *facet_total, bool own_plane, long value);
+	int function_3037a0(segment_3037a0 *segment, triangle_3037a0 *triangle, int *segment_count, int *facet_total, search_flag_3037a0 own_plane, long value);
 	void function_303b80();
 };
 

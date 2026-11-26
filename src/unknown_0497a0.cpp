@@ -16,8 +16,19 @@
 
 #include "vector_products.h"
 #include "normalize3d.h"
-// score 536 (was 536): Frame 0x54 versus retail 0x60; independent rounded-wave/cross homes
+// score 536 (was 536; m3 lane 2 r139 unchanged, its lines just above the marker): Frame 0x54 versus retail 0x60; independent rounded-wave/cross homes
 // and late x87 factor lifetimes remain, at retail length 2622.
+// MiniMax A (11-20): no new form, no lower score (536): the frame is 0x64 against retail's 0x60
+// MiniMax S (11-17): no new form, no lower score (536): the frame is still 0x54 against retail's 0x60, and
+// retail's second (dead) uses of sin x, cos 7.8y and cos 7.75y still keep those three on the x87 stack until
+// after the product, which no plain spelling of the wave expression reproduces.
+// MiniMax G (11-19): no new form, no lower score (536), body unchanged. A 300 s permuter run (22 tries) reached 535 only
+// by naming the 0.5 factor in a local that holds nothing else (`real tmp0 = 0.5f;` used by the wave product, the k factor,
+// the default arm and the PIN calls), which is a form the coordinator rejects, so it is not kept; the frame stays 0x54 against
+// retail's 0x60 and the wave's three dead x87 factors stay behind retail's product.
+// MiniMax S (11-20): no new form, no lower score (536): the frame is 0x54 against retail's 0x60 and the rounded-wave and cross homes differ, because retail's link-time inlined colour packer carries the original's own assembly homes while the copy in this file is a front-end inline.
+// Earlier header 536 (merged in r284): Frame 0x54 versus retail 0x60; independent rounded-wave/cross homes
+// MiniMax E (11-20): no new form, no lower score (536): retail keeps the first cross's three products and two of its components in stack cells across the two sines and gives the cross result and w the same home, so retail's homes run v1, v2, w, v3, v4 against v1, v2, w, v4, v3 here and its frame is 0x60 against 0x54; spelling both crosses with matching product operands (650), the products as a local vector (650), the staged cross helper with the adds written out (663) and the adds written out alone (663) all leave the products in registers and shorten the body.
 // Earlier header detail: 594 before that): earlier first lines 661 (was 661), 661 (was 661; 537 before that), 661 (was 537); frame 0x54
 // against retail's 0x60 and the wave sines' x87 order remain; round 151's entry is the last one above the marker.
 // MiniMax H (11-13): no new form, no lower score (536).
@@ -422,6 +433,330 @@
 // selected depth extent, reciprocal depth bounds, displacement depth bounds and output depth inputs:
 // 578/578/579/579/638/624/605/605. NOT kept: no exact native rounded-wave/frame recovery; original
 // complete body, scalar observations, helpers and includes restored.
+// m3 lane 8 r176 (fast with 0x4a1e0; control 536): `inv` declared after the shape pointers 536 (the entry stores in retail's
+// order); the three repeated wave factors as named double locals 646 (2595 B); s0 before s1 536; `w` initialised at its
+// declaration without the else 678; s1 through the float sin overload 538. Compile-only lead: when the first scaled add
+// stores through a pointer the compiler cannot separate from the camera global, s1 is computed first and stored to a float
+// home exactly as retail; so retail's wave values are materialised because something between their definitions and their
+// uses may alias that global (s0 still folds in that form).
+// M3 lane 7 r172 (fast with 0x4a1e0; control 536 = plain; the full build already returns with `ret 0x20` as retail): v1
+// selected by an if/else in place of the ternary 704 (2652 B); s0 halved as `/ 2.0f` 536 (same code); the sine arguments
+// read through a `point3f const &` bound to the camera point 537; the first `w8e` switch as `if (w8e == 1) ... else`
+// 574; the component maximum as one expression (no named partial maxima) 673 (2690 B). Retail's case-1 arm selects the
+// up vector by pointer again (`mov ecx, 0x4b9dac`), as the `up` local does.
+// M3 lane 13 r104 (fast with 0x4a1e0; control 536, both `ret 0x20`): the second cross computed right after the first, ahead
+// of the waves and the adds, 665 (2581 B); both wave values ahead of the first cross 654 (2590 B); s1's argument as a float
+// sum without the double cast 538; s1 computed after the first scaled add, just ahead of its use, 536 (VC sinks it there
+// anyway); the first cross after the first scaled add, ahead of its use, 643 (2603 B). Reading: retail rounds s0 to a float
+// home (fstp, movss) and multiplies by 0.03 in SSE, where ours multiplies by 0.03 on the x87 stack before the one store.
+// The 0x54 frame still overlays the wave and cross scratch, twelve bytes short of retail.
+// Opposite cross between position updates 579, between sines 665, before both updates 665. With the short-period
+// sine delayed past the first update, opposite cross before that sine 579, opposite cross before that update 665.
+// Inverse before the wave block 594, with the opposite cross between updates 636. Both staged crosses with
+// overlapping lifetimes 581. NOT kept: the between-update forms reach the 0x60 frame and 2622 bytes but raise the score.
+// Round 401 tested complete perspective side/up and ordinary side output values, subsets 1/2/4/3/5/6/7, then both full projection cases: 618/617/620/652/657/657/682/721.
+// All retain the 0x54 frame and grow. Original vector stores restored.
+// In-place wave scaling at first/combined/both definitions 642/589/653; both after
+// the wave pair or at both position updates 652/655; first sine before the cross
+// with scales at use 655; incremental first phase or named double combined wave
+// with scales after both waves 651/651. NOT kept: the frame reaches at most 0x5c.
+// Separate rounded-wave and cross homes remain.
+// N405: Indexed special displacement through axis/amplitude/weight tables,
+// weighted tables, split wave records and weighted wave records 635/635/704/625;
+// short separate/weighted tables 753/708; separate scale then add with tables or
+// weighted records 791/705. NOT kept: no exact rounded-wave or cross schedule.
+// M3 lane 3 r257 (fast; control 536 = baseline, aligned differences exact / stack-offset-masked / fully masked 420 / 367 /
+// 104; a compile-only screen of 234 helper spellings, 0.7 s each, picked the forms). Lead, NOT kept (the score rises):
+// the two wave values from a forceinline helper `(point3f const *point, vector3f *wave)` called with the camera global,
+// which stores the plain sine first, names `real phase = point->x * 8.2f;` and the three factors as reals (sin x, cos
+// 7.8y, cos 7.75y, in that order), stores the mixed wave, and writes a third component `phase * sine * cosine_a +
+// cosine_b` through a copy of the output pointer that the caller never reads: 629 (2606 B) with the first cross through
+// cross3f_staged, 628 (2607 B) with cross3f; the frame is retail's 0x60 and the whole x87 sequence is retail's
+// instruction for instruction in the real build (8.2x first, sin x, cos 7.8y, cos 7.75y, `fxch st(3); fsin; fmul st(1);
+// fmul st(2); fadd st(3)`, a dword 0.5, the three late pops), aligned 376 / 347 / 86. The third component must use the
+// phase as well as the three factors, the factors and the phase must be reals (doubles give a qword 0.5 or popping
+// multiplies), and the write must go through the pointer copy (through the parameter, or as three `real *` outputs, the
+// dead write goes early and the sequence is lost). Left on it: retail's wave values are two 4-byte cells at +0x18 and
+// +0x1c (ours the helper's vector at +0x40), the first cross's i lands in w's slot at +0x4c, v2's k and i (ours j and k)
+// are loaded ahead of the special test, and the registers of the perspective rows differ. Other forms: the helper with
+// the third component written through the parameter 631 (2607 B); with three `real *` outputs 659 (2585 B), staged cross
+// 658; named double factors with the pointer copy 635 (2605 B), staged 636 (the factors pop late but the phase is
+// evaluated last); the dead store ahead of the mixed wave with unnamed factors 621 (2622 B: retail's length and frame,
+// but the factors are saved with `fst` and the sequence is not retail's), with a double phase 631; a real phase with
+// double or real factors and a three-factor third component 636/636, with the dead store first 636/636. On the 629 form:
+// the first cross written into w and reused 626 (staged) / 626 (plain), both crosses staged 629, the wave vector
+// declared ahead of the cross vector 629.
+// Opposing cross products shared as three retained terms, component-by-component,
+// paired terms, or separate product families 638/649/646/640. Moving the short
+// wave before those forms gives the same four scores. NOT kept: every form
+// shortens the body and leaves the frame and rounded-wave homes different.
+// The independent rounded-wave homes and 0x60 frame remain. two-factor carrier 534; three-factor modulation
+// 534; unattenuated wave 536; two scaled displacements 704; shared row zero offsets 715; perspective first
+// with shared zero offsets 717; depth axis selected at use 678; scoped row crosses 594. NOT kept: Naming
+// the first two modulation products saves two points at the retail extent. The frame stays 0x54, and the
+// product forms fall below the keep threshold. Separate displacements and projection forms regress.
+// The 0x54 frame and distinct rounded-wave/cross homes still differ. Read-only shape
+// views 536; retained projection mode 669; in-place reciprocal 536; shared negative
+// numerator 537; guard before depth up-vector selection 678; branch-selected normal
+// address 536; named short-wave angle 577; named three-factor modulation 578; joint
+// special-flag mask 625. NOT kept: the frame stays short, and neither wave expression
+// reaches retail's rounded-wave homes.
+// MiniMax A (11-18): no new form, no lower score (536); what still differs is the frame (0x54 against retail's 0x60, twelve
+// bytes short) and the first XMM rotation (ours moves the wave through xmm3 into xmm1, retail through xmm1 into xmm5); the
+// between-update forms that reach retail's frame and length score higher, so the body stands.
+// M3 lane 16 r136 (fast with 0x4a1e0; control 536 = baseline, aligned 593; ours returns with `ret 0x20` as retail in the full
+// build): the mixed wave through a forceinline value helper `(phase, sine, cosine_a, cosine_b)` called with `x * 8.2f`,
+// sin x, cos 7.8y and cos 7.75y, real parameters 536 (same code), double parameters 586 (aligned 597: the arguments are
+// substituted back and evaluated nested, not kept on the x87 stack), the parameters in the reverse order 586; a forceinline
+// helper taking the camera point with a real phase and three named double factors 535 (aligned 594); the two wave values
+// as a `real wave[2]` 634 (2670 B, frame 0x60, as the point pair of round 202); the two scaled amounts named before the
+// adds 650 (2594 B). None keeps sin x, cos 7.8y and cos 7.75y on the x87 stack past the mixed wave as retail does.
+// Running double wave 577; named modulation factors 576; named phase 577;
+// both phases with staged wave 578; short wave before the cross with named modulation 576;
+// separate rounded scales 636; opposite cross between adds 600; first displacement scaled separately 718.
+// NOT kept: scores rise and the wave values still lack retail's two homes.
+// M3 lane 16 r138 (fast with 0x4a1e0; control 536, aligned 420): the cross, both wave values and both scaled adds in a
+// forceinline helper writing the position through a `point3f *` (the camera point read inside) 537 (same frame: the
+// inlined pointer is still known to be the local); the mixed wave's phase and three factors as named real locals 535
+// (aligned 419; they are stored with `fst`, not kept on the x87 stack), with the phase a double 582; the two scaled
+// amounts named before the adds 650 (2594 B, round 136's form re-measured); s1 ahead of the first cross 536 (same code);
+// s1's argument as `x * 5.6 + y` with a double constant 536 (same code).
+// M3 lane 16 r140 (fast with 0x4a1e0; control 536): the second cross through cross3f_staged 536 (same code); both crosses
+// staged 537; the second cross right after the first 665 (listed form re-measured); the first cross written into `w` and
+// then overwritten by the second (retail keeps the first cross's i in w's slot) 533 (2622 B; three under the bar, and
+// `w` would hold a value its name does not fit); the wave terms read through a `point3f const *` to the camera point 537.
+// Retail's late x87 pops and stored wave cells still point at the removed third wave term (a dead store).
+// The 0x54 frame, separate rounded wave slots and the origin home still differ. Component
+// origin aggregate 710, selected-coordinate point setter 745, setter on regular/special/
+// both arms 699/708/709, named origin coordinates 745, setter on both outputs 707,
+// selected-coordinate and output setters 690. NOT kept: all regress. The last reaches
+// frame 0x5c at 2587 bytes. The regular-arm setter raises the reduced caller to 344.
+// M3 lane 1 r126 (fast; control 536 at 2622 B, aligned 425; both builds end `ret 0x20` here): the staged cross helper
+// for the special path's first cross 536 and for its second 536 (same code: the shared products are CSE'd either way);
+// the first cross's result declared at function scope 536; s1 and s0 declared ahead of the first cross 536; s0 computed
+// ahead of s1 536 (all the same code). Retail keeps three of the shared products, s1 and c.j/c.k in stack cells (frame
+// 0x60), ours only three cells (0x54); the vector homes are ordered v1, v2, w, v3, v4 there against v1, v2, w, v4, v3 here.
+// Retail stores the first cross's i component in w's i cell; one vector for both special crosses 533 (frame still 0x54),
+// with the staged helper for the first 533 (not kept: three points, and the vector would hold two different values).
+// M3 lane 11 r122 (fast with the file and 0x4a1e0; control 536, `ret 0x20` as retail): the scale constants first in
+// both add-scaled products 536 (same code); the two wave values as the members of one point2f 634 (2672 B, retail's
+// 0x60 frame, stored and reloaded into XMM as retail but the body grows); the mixed wave halved as `/ 2` 536; the two
+// wave values declared at function scope 536; the plain sine's sum written `x * 5.6f + (double)y` 536 (all same code).
+// M3 lane 3 r270 (fast with 0x4a1e0; control 536 = baseline, aligned 593, masked 201; both builds end `ret 0x20`): both
+// wave values passed as real arguments to a forceinline helper doing the two scaled adds 535 (the arguments are
+// substituted back: the same code but for one line); the two values returned as a two-real aggregate from a forceinline
+// helper 734 (2714 B, frame 0x68: s1 first and both stored as floats as retail, but the returned copy gets cells of its
+// own); the two values written through a `vector2f *` by a forceinline helper taking the camera point 615 (2622 B,
+// retail's frame 0x60 and retail's offsets for the first three vectors, aligned 551, masked 187: s1 is evaluated first
+// and both are stored as floats and scaled in SSE as retail; left: the pair is overlaid on w's cells at +0x28 where
+// retail has two 4-byte cells at +0x18/+0x1c, the fourth basis vector at +0x4c for retail's +0x64, the first cross's i
+// in a cell of its own for retail's w cell, and the x87 factor order), that with the first cross through
+// cross3f_staged 615 (same code), with the first cross written into w 637 (2607 B, frame 0x5c). Compile-only: the helper
+// with two `real *` or two `real &` outputs, or one helper per value, compiles as this body does (folded); the two
+// `real *` helper reading the local copy keeps only s1 stored. Reading: retail's cells are s0 +0x18, s1 +0x1c, the first
+// cross's j and k +0x20/+0x24 and its three shared products +0x28..+0x30, with the first cross's i overlaid on w; the
+// wave values are not substituted into the scaled adds, which this build does only across a block boundary or for
+// memory-resident values (round 249), and the three factors popped late need a use that is removed late (rounds 170
+// and 257), so no plain spelling is left here.
+// m3 lane 8 r198 (fast with 0x4a1e0; control 536 at 2622 B, both builds end `ret 0x20`; difflib-aligned 593): the two
+// shape pointers declared ahead of the inverse 536 (same code: retail stores the NULL shape before the inverse, ours
+// after it either way); the inverse declared after the shape selection 549; declared just ahead of its switch 676 (2626
+// B, frame 0x50); v4 declared ahead of v3 (retail's homes run v1, v2, w, v3, v4) 554; w declared ahead of v3 and v4 536
+// (same code); w first and v4 ahead of v3 554. The frame stays 0x54 against 0x60 in all of them.
+// Secondary shape selected before projection, after projection, after the side basis or after the special path:
+// short discriminator 703/707/703/690; primary shape test 700/698/688/607.
+// NOT kept: the earlier placements reach frame 0x58 and the late placements keep 0x54.
+// The primary shape slot, rounded wave storage and x87 factor lifetimes still differ.
+// M3 lane 2 r114 (fast with 0x4a1e0; control 536): the four trig arguments of s0 cast to double 665 (2576 B); s0's sum
+// rounded to real before the halving 536 (same code); s0 and s1 each read through a const reference at its scaled add 645
+// (2666 B: both get retail's own cells, s0 at +0x18 and s1 at +0x1c, stored early as retail, but each scaled amount is
+// written back into its wave's cell and reloaded, and the three factors are still saved with `fst`); both bound by
+// non-const references to separate locals 645 (same code); s1 alone through the reference 629 (2656 B); s0 alone 614
+// (2627 B). The frame stays 0x58 in all of them.
+// The primary shape, separate rounded-wave homes and first cross spills still differ.
+// scoped origin updates 536, short wave outside cross scope 536, mixed wave scoped to first update 536,
+// ordinary cross receiver setter 601, compound cosine addition 578, compound third-factor product 577,
+// compound half amplitude 576, compound modulation and cosine 577.
+// NOT kept: All forms tie or raise the score. The frame remains 0x54.
+// Perspective direction after the waves, after the reciprocal, or in the perspective arm mutable/const
+// 633/659/633/633. Special direction from the selected up vector at entry or in the perspective arm
+// 541/635. Vertical axis before the origin or before the up vector 658/555. NOT kept: The early vertical
+// copy reaches frame 0x58 and lengthens the body. All eight raise the score.
+// Split vector declarations in retail order (shape/reciprocal initialization together or split) 536/536.
+// Split cross workspace and late axes (shape/reciprocal initialization together or split) 536/536.
+// Split late axes and cross workspace (shape/reciprocal initialization together or split) 536/536.
+// Split all vector declarations in capture order (shape/reciprocal initialization together or split) 536/536.
+// NOT kept: The assignments still give the opening frame and stack slots.
+// M3 lane 2 r119 (fast; control 536 at 2622 B, both builds `ret 0x20`; aligned = rows outside a minimal diff against retail,
+// addresses, stack offsets and registers masked, control 183): the two scaled adds through an intermediate point (the first
+// writes it, the second reads it into v1) re-measured 522 (2627 B, frame 0x60 as retail, aligned 179; a one-use aggregate, so
+// not kept: the form T103 above); s1 and s0 as `real const` 536 (same code); inv declared without an initialiser with case 1
+// assigning -1.0f in an else arm 692 (2636 B, frame 0x50); the special test negated with the arms swapped 544; w initialised
+// from source->v1c at its declaration (no else arm) 678 (frame 0x60, aligned 220).
+// Entry shape predicate reused for the axis, default denominator, case-one test or all three
+// 705/659/658/717. With primary/secondary/both guarded shapes read through the source 666/706/628.
+// Both shape pointers initialized conditionally with the shared predicate 709.
+// NOT kept: The forms reach frame 0x58 or 0x5c, grow past retail length and all regress.
+// compound depth reciprocals 536; compound paired perspective reciprocals 536;
+// compound depth and perspective reciprocals 536; independent compound perspective reciprocals 536;
+// compound depth reciprocals with named extent 537; compound depth reciprocals with named span 537;
+// compound depth reciprocals with named denominators 535;
+// compound perspective reciprocals initialized before crosses 536.
+// NOT kept: The one-point gain is below the retention threshold. The 0x54 frame and retail inverse allocation remain unresolved.
+// M3 lane 15 r122 (fast; control 536, LCS-aligned 420/418 unmatched, register-masked 275/273): in the input tail retail
+// scales the second input in place in its copy (each product stored back over the component and reloaded for the maxima
+// and the clamps) while the first input's products stay in XMM registers, and the maxima nest right as here. Tried:
+// the six products all `v * scale` or all `scale * v` 536/536 (same code); the maxima nested left 599 (690 instructions,
+// register-masked 238); that with the uniform products 599; the second input scaled in place (`d.i *= scale` ...) 536
+// (register-masked 265), ahead of the first input's products 534, through vector3f_scale 536; both inputs scaled in
+// place, first input first 536, second first 534 (the same code as the second input alone).
+// M3 lane 3 r284 (h2m fast screen; control 536): s1 and s0 ahead of the first cross 654 (2590 B); s0 before s1 536 and
+// s1 between the cross and s0 536 (same code: VC evaluates s0 first and sinks s1 to its use either way); the two wave
+// scales named ahead of both adds (`real offset0 = s0 * 0.03f; real offset1 = s1 * 0.025f;`) 650 (2594 B); s0 written
+// `0.5f * (...)` 536 (same code).
+// MiniMax H (11-20): no new form, no lower score (536); the frame is still 0x54 against retail's 0x60, and the primary shape slot, the rounded wave storage and the x87 factor lifetimes still differ.
+// M3 lane 12 r165 (fast screen with 0x4a1e0; control 536 at 2622 B, aligned 420/418 unmatched instructions ours/retail,
+// 104/102 with registers and stack offsets masked; both builds end `ret 0x20`; body unchanged). A test of whether the
+// use that retail removes late could be a third displacement with a zero amplitude (diagnostic only, the term is
+// invented): a third wave `(cos(8.2x) * cos(7.8y) * sin(x) + cos(7.75y)) * 0.5f` added along v2 scaled by `s2 * 0.0f`
+// 723 (2712 B), with the zero written first 723, with the third wave computed ahead of the mixed wave 723 (same code
+// each), with the third displacement added first 710 (2697 B), and a third wave on the unhalved phase product `8.2x *
+// cos(7.8y) * sin(x) + cos(7.75y)` 721 (2718 B, aligned 397/385): the product by 0.0f is never folded away, so the
+// whole third add is emitted and the body grows by 75 to 96 bytes. A zero-scaled add is therefore not what retail
+// dropped; the dead use has to be one this compiler removes after the x87 schedule is fixed, as the pointer-copy write
+// of r257 above is.
+// M3 lane 4 r242 (H2M_FAST with 0x4a1e0; control 536 at 2622 B): s0's product with its last two factors parenthesised
+// 536, its sum with the 7.75 cosine first 536, its three factors in reverse order 536, sin x as the second factor 536,
+// the four factors through the float sin/cos overloads with the sum left in real 536 (all the same code: VC reorders
+// the flat product and sum and keeps the x87 schedule). Body unchanged.
+// First +0x2 reserves 0x54 against retail's 0x60 at the same extent. Retail stores both rounded waves before SSE scaling and retains the cross products across the displacement updates. Test the rounding boundary with the original cross order and with the opposite cross between the updates, which previously recovered the frame.
+// Short wave rounded after the mixed wave 577.
+// Short wave rounded at its update 578.
+// Mixed wave rounded at its update 578.
+// Both waves rounded at their updates 578.
+// Short wave rounded after the mixed wave with overlapping crosses 599.
+// Short wave rounded at its update with overlapping crosses 599.
+// Mixed wave rounded at its update with overlapping crosses 599.
+// Both waves rounded at their updates with overlapping crosses 599.
+// NOT kept: The original cross order grows by five to six bytes and retains the 0x54 frame. With overlapping crosses the frame reaches 0x60 and the first difference moves to +0x6, at 599 and 2632 bytes. The two wave homes and the x87 schedule still differ. The original cross and wave lifetimes are restored.
+// M3 lane 3 r291 (H2M_FAST; control 536 at 2622 B): the two wave values renamed so they keep their order (mixed/short)
+// 536 and so they swap it 536, the first cross renamed so it sorts after them 536 (same code each: names do not move the
+// wave or cross homes); the view flags read once into a local for the special test and the case-1 test 675 (2628 B);
+// the default depth named before its reciprocal 537. The wave constants are referenced by this function alone in retail,
+// so no out-of-line copy of a wave helper exists to show the removed third use.
+// M3 lane 11 r151 (H2M_FAST with 0x4a1e0; control 536): retail's 12 extra frame bytes are the two wave values in separate
+// cells (+0x18/+0x1c, ours share one) and the first cross's i/j components in their own cells (ours reuse w's), with the
+// 12-byte homes v1, v2, w, v3, v4 in that address order (ours v1, v2, w, v4, v3). Forms: v3 defaulting to v2 and replaced
+// by the shape's vector when not special 664 (2639 B), the same declared after v4 677 (2646 B); v3 copied from a selected
+// pointer 536 (same code); s1's sine argument with the y term first 536 (same code); the v3/v4 names swapped 536 (same
+// code: names do not move these homes). Body unchanged.
+// Both saved projections via memcpy, four-field aggregates or direct component
+// stores 536/687/590, with camera shifts read at use 537/687/591.
+// Overlap-safe copies with shifts at use 735. Bind both projection addresses from
+// copy through shift 536, or read each shift at its use 537.
+// NOT kept: the aggregate grows to 2712 bytes and frame 0x58, while the other
+// forms retain the 0x54 frame. The overlap-safe copies also change the caller.
+// Frame 0x54 versus 0x60, with one shared rounded-wave transfer slot. Two displacement entries
+// indexed or advanced by pointer, parallel direction/amplitude arrays, and two scaled offsets.
+// With the later opposite cross 625/659/635/707. With the earlier cross 655/666/664/586.
+// NOT kept: The best form keeps retail length but retains the frame mismatch and raises the score.
+// Final origin assigned by path, separate intermediate and final origins, late selection,
+// or late selection with separate intermediate 731/770/631/643. With both staged crosses
+// 732/771/628/645. NOT kept: late selection alone retains retail length but raises the
+// score and reserves 0x64 bytes. Separate intermediates increase the frame further.
+// M3 lane 14 r145 (H2M_FAST with 0x2e9e0 281 and 0x2f2d0 142, unchanged in every run; control 536; body unchanged). With general
+// registers, XMM registers and ESP offsets masked the aligned difference is 183 of 681 rows (477 with the offsets kept), so most
+// of the 536 is the 0x54/0x60 frame shift. Re-measured with that count: the two wave values from a forceinline helper (point,
+// wave vector) that stores the plain sine, names the 8.2 phase and the three factors as reals, stores the mixed wave and writes an
+// unread third component `phase * sine * cosine_a + cosine_b` through a copy of the output pointer 628 (2607 B, masked 150); the
+// same with the third component written through the parameter 621 (2622 B, masked 186); with a third component that leaves the
+// phase out 635 (2605 B, masked 158); as a plain sum of the four 628 (masked 150); the same statements written in the body on a
+// local wave vector, no helper 638 (2670 B, masked 321). None lowers the positional score, so none is kept; by structure the
+// pointer-copy helper stays the closest form (150 masked rows: the wave cells' homes, the first cross's i home and the perspective
+// rows' registers).
+// M3 lane 15 r132 (H2M_FAST with 0x4a1e0; control 536 at 2622 B): retail computes the first cross k, j, i (the staged
+// helper's order) with each first product stored to its own cell (+0x28/+0x2c/+0x30) while the x87 wave code runs, and the
+// homes run v1 0x34, v2 0x40, w 0x4c, v3 0x58, v4 0x64. Forms: the special test without its doubled parens 536, the first
+// cross through cross3f_staged 536, s1 computed ahead of the first cross 536, the second cross (w) through cross3f_staged
+// 536 (the same code each); v4 declared ahead of v3 554 (register-masked 477 -> 406). Body unchanged.
+// M3 lane 2 r139 (H2M_FAST with 0x4a1e0; control 536 at 2622 B, aligned 420, register-masked 437). Retail evaluates the
+// 8.2 phase product, sin x, cos 7.8y and cos 7.75y first, then `fxch st(3); fsin` on the phase, and pops the other three
+// after the rounded store: three common values whose second use was removed. Forms: shape1 declared ahead of shape0 536
+// (same code); inv declared after the shape pointers 549; special computed ahead of the shape pointers 704 (2643 B); w
+// declared ahead of v1 536 (same code); v4 declared ahead of v1 658 (2633 B). Body unchanged.
+// M3 lane 14 r149 (H2M_FAST with 0x4a1e0, unchanged at 322; control 536). LEAD 476 (2630 B, frame 0x60 as retail, first
+// +0x6): the special block split in two, the first holding the first cross and both wave values (declared at function
+// scope; the cross vector renamed so it does not clash with the later input copy) with `w = source->v1c` as ITS else arm,
+// the second holding the two scaled adds and the second cross. s1 is then evaluated first into +0x1c and s0 into +0x18,
+// both scaled in SSE, shape0 at retail's +0x14. Left: the else arm laid out after the mode switch (8 extra bytes), the x87
+// factor schedule, the reciprocal in XMM4. Not kept: the second `if (special)` repeats a test (match-only). The same split
+// with the else arm on the second block 644 (2665 B, lane 3 r249's shape); either cross through cross3f_staged on the
+// lead 476 each (same code); the waves scaled in place (`s0 *= 0.03f; s1 *= 0.025f;`) ahead of the adds 652 (2592 B).
+// M3 lane 3 r304 (fast with 0x4a1e0; control 536 = baseline, 2622 B; nothing kept). Frame reading: the compiler packs this
+// frame by size, then by reference count, then by which object reached its count first. Retail's 4-byte cells run inv,
+// shape0, the mixed wave, the plain sine, the first cross's j and k, then the three shared cross products; its 12-byte
+// homes run v1, v2, w, v3, v4, and the two input copies reuse v4's home (first input) and v1's (second input, scaled in
+// place). Ours has one shared x87 transfer cell and three product cells (0x54), and puts v4 below v3: the special arm
+// reloads v4.i once, a seventh reference retail does not have. On r257's wave helper lead (628 with the plain cross,
+// re-measured) the helper's vector takes a 12-byte home (its own, or w's) and the first cross a 12-byte home of its own,
+// so that frame is 0x60 for another reason than retail's. Forms: that lead with the first cross staged into w 626
+// (listed); the helper with three real outputs, the third through a pointer copy, 659 (2586 B); two real outputs and a
+// spare vector written through a pointer copy 659; the caller naming the helper's two values 626 (same code); the
+// helper's vector with the mixed wave first 626; the camera shifts read in the two calls (retail reads the second one
+// after the first add's stores) 537; the second input copy scaled in place 536 (retail's form, other code, same count);
+// both 537; those three on the 626 form 625/626/625. Twelve forced single allocator decisions: none below 536.
+// M3 lane 8 r234 (H2M_FAST with 0x4a1e0, unchanged at 322; control 536 at 2622 B, aligned 593, register- and offset-masked 183;
+// body unchanged). Frame view: ours has six 4-byte cells (inv; one x87 transfer cell shared by both waves; shape0 with sx; the
+// three first products) and the first cross as a 12-byte object in w's home; retail has nine (inv, shape0, the mixed wave, the
+// plain sine, the cross's j and k, the three first products) with only the cross's i in w's home, which is cross3f_staged's
+// shape with its k and j temporaries kept in memory across the x87 code. Forms: `inv * 0.5f` written at its six uses in the
+// perspective rows (no `k` local) 536 (same code); the two reciprocals written at their uses (no sx / sy) 678 (2671 B); both wave
+// values written in the add calls (no s1 / s0 locals) 536 (same code); the first input scaled through vector3f_scale into a vector
+// 538; the first cross through cross3f_staged into a function-scope vector 536 (masked 183, same code).
+// Wave position setters for mixed/short/both 649/645/647 through either point or vector setter;
+// scaled displacement locals with point setter 648 (0x60 frame, 2650 bytes, primary shape still at +0x1c);
+// both point setters with opposite cross between updates 646.
+// Shared scale then vector sum on mixed wave, short wave, both, or both with overlapping crosses 698/561/664/649.
+// The same four starting from the staged first cross 698/561/664/649. NOT kept: those with the 0x60 frame grow the body without separating the wave slots.
+// Retail's frame still holds separate rounded waves and the first cross products.
+// Perspective store order for side/up/both/both with early fourth-component clear 536/536/536/535.
+// Both complete unscaled rows before the half reciprocal, divisors paired or per row, with opening
+// or retail store order 536/536/536/536. NOT kept: the one-point change leaves the 0x54 frame.
+// M3 lane 15 r146 (H2M_FAST; control 536). Frame reading: ours packs six 4-byte cells (inv, one x87-to-SSE transfer cell
+// shared by both wave values, the three shared cross products, shape0) and retail nine: its wave values have two cells
+// that overlap (the short-period one is stored first and reloaded after the other), and the first cross's j and k have
+// cells of their own (only its i sits in w's cell), so retail's first cross is three scalars, not a 12-byte local. Here
+// the first cross stays one 12-byte local in every form, also when returned by value: a file-local by-value cross
+// (`vector3f c = cross_value(v4, v2);`) 641 (2643 B, frame 0x60 from its return copy), with the add's c term written out
+// as well (diagnostic) 641, the second cross by value too 667 (2668 B), the second cross alone by value 652 (2648 B);
+// the first cross staged into w (listed 533) re-measured 533; sin x and both cosines as named doubles 534, with the staged
+// first cross into w 532; the second input scaled in place before its three reads 536, with both of those 532.
+// The rounded waves still share a slot in the 0x54 frame. Attenuate the existing
+// components in place at quarter/half/both 536/536/536. Join the mode store without
+// or with quarter/half/both attenuation 593/593/593/593. Name each attenuated product
+// at its clamp 537. NOT kept: the extent stays 2622 bytes and the frame does not change.
+// M3 lane 16 r190 (fast screen with 0x4a1e0, unchanged at 322; control 536 at 2622 B, aligned 593, masked 183; body
+// unchanged). Retail's special arm read product by product: both crosses run in the staged helper's order (k, j, i).
+// The first forms v4.i * v2.j, v4.k * v2.i and v4.j * v2.k into three cells and its k and j into two more, with only
+// its i written to w's first member; the second is each kept second product minus the stored first one, then w's
+// three stores. Forms: the first cross through cross3f_staged straight into w with the second wave reading w 533
+// (aligned 605, masked 188, frame still 0x54: this build still forms the first cross i first and gives its j and k no
+// cells); both crosses staged, the first into w, 533 (same code); both staged with the first in its own vector 537;
+// the second cross staged alone 536 (same code as the body); both staged into w with the plain sine declared ahead
+// of the first cross 533 (same code as the second form: the sine is still substituted after the mixed wave). The
+// frame's three missing cells (the cross's j and k, one more wave cell) do not appear in any of them.
+// M3 lane GA r10 (fast with 0x42c50/0x42b20/0x43720/0x43740 MATCH and 0x4a1e0 at 322; control 536 at 2622/2622 B, frame
+// 0x54; 18 source trials + 1 flag diagnostic; body unchanged). Flag diagnostic `/Op` 861 (frame 0x70, 2786 B, breaks 0x42c50).
+// All 4 crosses via cross3f_staged with first cross into `&w` 532 (2622 B, mk 289); that + perspective rows via
+// vector3f_add_scaled/vector3f_scale (named `k`) 638 (2603 B, mk 314), with `inv * 0.5f` inline and camera->f6c/f70 read at
+// use 651 (2595 B, mk **213**: stops 0.5f from hoisting above source->type==0 and keeps 0.5f in retail's xmm7 through the
+// m>1 tail), with d scaled in place 652 (2594 B, mk 222), with plain cross3f for r/s 652 (mk 222), with separate `c` 652 (mk
+// 222), writing into result->v20/v30 then scaling in place 696 (2647 B, mk 271), with sx before s cross 643 (2643 B) or
+// scaling r before s 703 (2584 B). Staged crosses + retail k,i,j perspective order 532 (2622 B); staged-into-w + d scaled in
+// place + camera shifts inline 531 (2622 B, mk 277; -5, below 8-pt bar; same with `inv * 0.5f` inline 531 or v1 typed
+// vector3f 531; plain cross3f base + inv*0.5f/cam/d-in-place 534); staged-into-w + add_scaled/scale + d in place /
+// vector3f_scale(&d) 639/639; s1 before staged cross + named doubles + d in place 597 (2625 B); diagnostic scalar ck/cj/ci
+// without union 693 (frame 0x50, 2555 B), proving c.j/c.k's 4-byte cells require separate s0/s1 homes.
 // @retail 0x497a0
 void function_0497a0(
 	s_view_source *source,
@@ -732,6 +1067,7 @@ PRIVATE __forceinline dword ribbon_pixel(color4f const *color)
     return pixel;
 }
 
+// score 285 (was 285): earlier 351, 233 and 250; frame 0xa8 versus retail 0xac (retail's u_step and V end sit in 8-byte spill slots at +0xa4/+0xac); half-width/first-edge XMM colouring and packer channel homes differ.
 // MiniMax G (11-12): no new form, no lower score (233): the frame is four bytes short (0xa8 against retail's 0xac), which puts the
 // definition, source, scale and vertex homes four bytes below retail's, and retail's u step, v and width are in the eight-byte spill
 // slots at the top of its frame in another order than ours; no new spelling of the three scalars moves them.
@@ -750,7 +1086,35 @@ PRIVATE __forceinline dword ribbon_pixel(color4f const *color)
 // retail's build inlines pack_color4f from that file while this file's front end expands its own copy, so the
 // frame is still 0xa8 against retail's 0xac and the first-edge Y, half-width, cursor and colour homes still
 // differ; the u step and the V end still take 4-byte homes where retail spills them to the 8-byte ones.
-// score 233 (was 233): earlier 250; frame 0xa8 versus retail 0xac; first-edge Y, half-width, cursor and color homes differ.
+// MiniMax A (11-18): no new form tried this round, no lower score (351): the frame is still 0xa8 against retail's
+// 0xac, so the u step and the V end still take four-byte homes among the channel slots where retail spills them to
+// the eight-byte homes at the top of the frame, and the first-edge Y, the half-width, the cursor and the colour
+// homes differ with them. The helper this body calls at 0x131e50 has its declaration fixed in another file, which
+// this lane may not change: BLOCKED-BY 0x131e50.
+// MiniMax D (11-19): no new form, no lower score (351): the colour packer retail uses here is the link-time inlined
+// 0x131e50 and its own asm homes come with it (the alpha at +0x84, the red at +0x94, the green at +0x9c, the blue at
+// +0xa0, the scale at +0x98 and the colour pointer at +0x88, stored and reloaded), which this file's front-end inlined
+// ribbon_pixel copy does not reproduce, so the frame stays four bytes short at 0xa8 against retail's 0xac.
+// MiniMax H (11-19, round 95): no new form, no lower score (351): the residual is still the link-time inlined colour
+// packer 0x131e50, whose own asm homes (the colour pointer at +0x88, the alpha at +0x84, the red at +0x94, the scale at
+// +0x98, the green at +0x9c and the blue at +0xa0) this file's front-end inlined copy does not reproduce, so the frame
+// stays four bytes short at 0xa8 against retail's 0xac; that helper's declaration is fixed in another file, which this
+// lane may not change: BLOCKED-BY 0x131e50.
+// MiniMax S (11-20): no new form, no lower score (351): the frame is 0xa8 against retail's 0xac and the first-edge Y, half-width, cursor and colour homes differ, because retail's link-time inlined colour packer carries the original's own assembly homes and 0x131e50 is declared noinline in its own file.
+// MiniMax D (11-20): no new form, no lower score (351): the frame stays 0xa8 against retail's 0xac and the first-edge Y, half-width,
+// cursor and colour homes differ, because retail's link-time inlined colour packer carries the original's own assembly homes and
+// 0x131e50 is declared noinline in its own file: BLOCKED-BY 0x131e50.
+// (second copy of the score line, merged into the first above: score 351 (was 351), frame 0xa8.)
+// Round 127 (m3 lane 10; fast, the lead confirmed plain; 0x42c50, 0x42b20, 0x43740, 0x131e50 matched): case 4's neighbour
+// declared at the top of its else block (before the view, as cases 0 and 1/2 already do) 240 (2592 bytes, aligned 45 -> 36:
+// retail's case-4 head, with the position pointer formed inside each arm); with the colour stored `outer->color =
+// vertex[0].color = ...` as well 238 (plain 238, aligned 34). Not kept: a declaration move, match-only. Left on it: frame
+// 0xa8/0xac (retail's u step and V sum sit in 8-byte spill slots), the half width XMM3 (retail XMM4) with the first point
+// XMM5/6/4 (retail XMM6/5/3), case 1/2's second x load (4 bytes), case 4's edge point colouring and the tail's definition
+// reload. Also on 351: case 4's direction through vector3d_from_points3d 487 (2580 bytes); the view through it 351
+// (aligned 55); the u step and V sum as one vector2f local 355 (frame stays 0xa8); the colour order alone 352 (aligned 43);
+// on 238 the V sum formed at the outer store 240 (frame stays 0xa8); dead initialised locals at the top of 238's body
+// (diagnostic) K = 1, 2 238; K = 3..10 437-481 (2580-2588 bytes); K = 12..30 (even) 238 each: the XMM ranks never reach retail's.
 // MiniMax C (11-11): no new form, no lower score (233); the frame is still 0xa8 against retail's 0xac, and the u
 // step and the V end still take 4-byte homes among the channel slots where retail spills them to the 8-byte homes
 // at +0xa4 and +0xac, so the body stays four bytes short after case 4; a permuter run over this function (300 s,
@@ -1230,6 +1594,143 @@ PRIVATE __forceinline dword ribbon_pixel(color4f const *color)
 // The declaration that keeps 0x131e50 out of line blocks calling it here: BLOCKED-BY 0x131e50. Body unchanged.
 // MiniMax D (11-15): no new form, no lower score (233): the frame is 0xa8 against retail's 0xac because retail's inlined colour packer gives its homes an order of its own, and that helper belongs to another file.
 // MiniMax D (11-16): no new form, no lower score (233).
+// MiniMax S (11-16): no new form, no lower score (233): the frame is 0xa8 against retail's 0xac because
+// retail's inlined colour packer gives its homes an order of its own, and that helper belongs to another file.
+// b7K (11-17) walk against retail, fast build on r830: checked head scale tests and clamp (0x42d0c-0x42d83), state
+// clamp and zero-colour arm (0x42db4-0x42e10), colour/width blend and its constants (0x42e15-0x42fc7; 1.0 at 0x45dbc0,
+// 0.5 at 0x45dbbc, 255.0 at 0x45dc38, epsilon 0.0001 at 0x45dbdc), tint and the 0xbad50 call (0x42fd4-0x43052), the
+// jump table (0x43700: 0 -> 0x430de, 1/2 -> 0x431d8, 4 -> 0x432cd, 3 and above 4 -> 0x436ef false), each case's operand
+// order, the alpha call at 0x43583, the clamp, the pixel, and the endpoint fades (0x43691-0x436e3). No behaviour
+// difference found: fields, offsets, branch senses, callees, register arguments and constants agree. Changed: case 4's
+// side through the existing normalize3d (the file's other two lengths already use it) instead of its hand-written copy,
+// which is retail's evaluation order: retail keeps the cross z on the x87 stack (`fst [esp+0x28]` at 0x433f1, then
+// `fmul` at 0x433f5) where the copy squared the stored float. 233 -> 351 (2588 bytes; round 68 measured the same and
+// did not keep it for the score). Not kept: case 4's view through the existing vector3d_from_points3d 351 (same code),
+// with the direction through it too 443 (2580 bytes; retail 2596): no behaviour change, and the helper is new to this
+// file. 0x42c50, 0x42b20, 0x43720, 0x43740 and 0xbad50 still match (fast).
+// M3 lane 11 r115 (fast with 0x42c50, 0x42b20, 0x43740, 0x43720, all MATCH; control 351, aligned unmatched
+// exact/stack-masked/register-masked [133/109/30]): retail forms the point's position pointer inside each arm of case 4
+// (after the first direction read when there is a previous point, ahead of it otherwise) where ours hoists it above the
+// test. Case 4's direction through the existing vector3d_from_points3d in both arms 487 (2580 bytes) [197/197/50]; case
+// 4's neighbour lookup declared at the top of its else arm, as cases 0 and 1/2 declare theirs, 240 (2592 bytes)
+// [122/98/23] (round 88's statement order on the present body; a moved declaration that reads memory, match-only, so
+// not kept: build/r115/lead-42cf0.patch in the m3-lane11 worktree); the pixel in a named local stored to the first
+// vertex and then the outer one (retail's store order) 352 [132/108/29]; both 238 (2592 bytes) [121/97/22]; case 4's
+// no-previous arm written first 358 [150/166/46]. Body unchanged.
+// M3 lane 4 r218 (fast with 0x42c50/0x42b20/0x43740, all matched; control 351, aligned 132, masked 30): lane 8 r144's
+// two-member texture-scale lead on this base 475 (2580 B, frame 0xac, first difference +0x9e: the colour blend reschedules),
+// with the outer pixel store last 475; the outer pixel store last alone 352; the pixel named, stored to vertex[0] then
+// outer 352; case 4's z row with the first edge written before the second 341 (aligned 114, masked 29; a statement order
+// picked by score, not kept: lead only); case 4's first.z written product first 351 (same code); case 4's three rows
+// first edge first 423 (frame 0xa0), its x and y rows only 424; case 1/2's y row first-first with case 4's z row 341.
+// Body unchanged.
+// M3 lane 1 r132 (fast with 0x42c50/0x42b20/0x43740, all matched; control 351): retail's top of frame is the V end at
+// +0xac, a dead slot at +0xa8 and the u step at +0xa4, then the packer's blue/green/scale/red homes, the V at +0x90 and the
+// colour pointer and alpha at +0x88/+0x84; ours has blue/green/V/red/V end/alpha/u step/scale/colour pointer from the top.
+// The u step as one negated ternary 608; the V end as one ternary plus V 599; the V end in its own local (`v_end`, the
+// width left as v_width) 351; the negated step in its own local 351 (same code each). Diagnostics on ribbon_pixel's locals
+// (no change to slots or code, 351 each): renamed blue/green/red/alpha, renamed out of alphabetical order, the four
+// channel longs declared after scale and pixel. The slot order follows neither names nor declaration order here.
+// M3 lane 1 r139 (fast with 0x42c50/0x42b20/0x43720/0x43740, all matched; control 351): the real pack_color4f (0x131e50)
+// called in place of this file's copy, with 0x131e50's own noinline declaration removed so link-time code generation expands
+// it: 351 (the expansion gives exactly the copy's homes and frame 0xa8, so front-end versus link-time expansion is not the
+// frame cause), and matched 0x19ca0 is lost in the plain check (625: the packer expands there too); both files restored. The
+// width halved in place instead of the half-width local 351; the edge points as a two-element array 351; width declared at
+// function scope 351; the point formed by array indexing 351; the first vertex's position written through a named pointer
+// 351 (same code each). Body unchanged.
+// The frame stays 0xa8 against 0xac. Packer input reference 351; result pointer/reference
+// 351/351, or both with a color reference 351/351. First color as the output then copied
+// to the outer vertex 301; both vertex fields as outputs 352; returned result address 351.
+// First field as output with the pixel returned by value, pointer/reference 352/352;
+// field readback on the original packer 352. NOT kept: the 301 form saves the color
+// pointer but adds a register copy between stores where retail uses the same packed register.
+// M3 lane 5 r219 (H2M_FAST with 0x42c50/0x42b20/0x43720/0x43740, all MATCH each run; control 351): case 0's six edge
+// stores as first x, y, z then second x, y, z 355; with the x and y pairs chained (`first.x = second.x = ...`) and the z
+// rows after 352; chained the other way round (`second.x = first.x = ...`) 424; the z rows first (first, then second),
+// then the chained x and y pairs 348 (a statement order, 3 below the control: case 0 then loads y, x and the second z into
+// retail's XMM1/XMM0/XMM2, but the half-width and the first edge's copies still rotate, XMM3/XMM6/XMM5 for retail's
+// XMM4/XMM5/XMM6); case 0's points through the existing real_point3d_set 445 (2576 B). Body unchanged.
+// M3 lane 12 r163 (H2M_FAST with 0x42c50/0x42b20/0x43740 MATCH; control 351): case 0's edges written x, y, z (first then
+// second) 355; case 0's second edge before the first 459 (2580 bytes); the u step kept positive with `u -= u_step` in
+// the loop 611 (2592 bytes); the state clamp through PIN 356; the outer vertex as `vertex[1]` at each use (no `outer`
+// pointer) 662 (2552 bytes). Body unchanged.
+// M3 lane 1 r146 (H2M_FAST with 0x42c50/0x42b20, MATCH; control 351; register- and stack-masked aligned difference 44): the
+// V end in its own `v_end` local (no reuse of the width) 351; the V end formed at the outer vertex's store 353 (the sum is then
+// hoisted after the loop guard, where retail forms it ahead of the guard, so retail's V end is computed before the loop); the
+// U step negated as `0.0f - u_step` 351; case 4's neighbour pointer declared at the top of its block with the lookup left in
+// place 351; case 1/2's first.x before second.x 351 (masked 74: VC copies the product, as round 151 found).
+// M3 lane 12 r171 (H2M fast, then plain with 0x42c50/0x42b20/0x43720/0x43740, all MATCH; control 351, aligned 145, masked
+// 113): kept: case 1/2's two side offsets named and each used by both edges (`offset_y`, `offset_x`) 285 at retail's 2596
+// bytes (frame 0xa0; aligned 160, masked 119: the gain is the length, which realigns the tail; the same form measured
+// 476-495 and 490 on the 250 and 224 trees). Not kept: the u step and the V end as the two members of one vector2f local 355
+// (frame 0xa8, the members keep 4-byte homes); both through one new inline scaling helper (single definitions) 351 (same
+// homes); on the kept form, case 4's three offsets named the same way 437 (2592 B), the offsets declared x then y 285 (same
+// score), the half width computed after the u/v stores 292, case 1/2's z pair as `first.z = second.z = ...` 415 (2592 B),
+// case 1/2's x row ahead of the y row 284 (statement order, not kept).
+// M3 lane 15 r137 (H2M_FAST with 0x42c50/0x42b20/0x43740, all MATCH; control 285 at 2596 B): the pixel named and stored
+// to the first vertex then the outer one (retail's store order) 283; case 0's z rows first and then the chained x and y
+// pairs (`first.x = second.x = ...`) 285, the same with second's z first and y before x 285 (same code each); case 0's
+// chained y and x pairs ahead of the z rows 425 (2588 B), with the named pixel 425; case 0 with the whole second edge
+// first (y, x, z) 455 (2588 B); the endpoint fades through a `strip` pointer formed as `vertex - input->vertex_count`
+// 617. Half width still XMM3 (retail XMM4), frame 0xa0 (retail 0xac). Body unchanged.
+// M3 lane 12 r182 (H2M_FAST with 0x42c50, 0x42b20 and 0x43740, all MATCH each run; control 285 at 2596 B; counts are
+// score (bytes) and aligned / register-masked rows, control 164 / 56; body unchanged). Retail's registers: half width
+// XMM4, first edge x/y/z in XMM6/XMM5/XMM3 (first.z spilled to a frame slot of its own in case 0), second edge in
+// XMM0/XMM1/XMM2; ours half width XMM3, first XMM4/XMM5/XMM6. Case 0's four statements (x pair, y pair, each z) in
+// all 24 orders with either chain direction (48 forms): best 277 / 162 / 51 (y pair, x pair, first z, second z), the
+// chained second-then-first direction never better; all keep ours' registers and frame. Case 1/2's z pair chained
+// 415 (2592 B), chained the other way 286, `first.z = second.z;` copy 415. A random search over 197 combinations of
+// case 0 orders, case 1/2 spellings (offsets named or inline, z pair forms, side scaled in place), case 4 spellings
+// (offsets named, side scaled in place, first edge first, half width first), the position stores as two aggregate
+// copies or second first, the pixel named or chained the other way, and `second` declared first: best aligned 142
+// (349, 2588 B); case 1/2's products inline (no offset locals) moves the edges to XMM5/XMM6/XMM4 at frame 0xa8. Case
+// 4's side scaled in place (`side.i *= half_width; ...` and then the rows) with case 1/2 inline gives retail's half
+// width XMM4 and first edge XMM6/XMM5/XMM3 with second XMM0/XMM1/XMM2 (all roles retail's) at 2588 or 2592 B; a grid
+// of 108 (case 0 order x case 1/2 form x case 4 row order) around it: best 421 / 143 / 56 (case 0 y pair, second z,
+// x pair, first z; case 4 rows first-y, first-x, then the second edge), 411 / 147 / 60 at 2592 B. The frame stays
+// 0xa0 against 0xac in every form (retail keeps first.z's spill slot and two more cells), and every role-correct form
+// is shorter, so none lowers the positional score.
+// M3 lane 8 r234 (H2M_FAST with 0x42c50, 0x42b20, 0x43720 and 0x43740, all MATCH each run; control 285 at 2596 B, aligned 160,
+// masked 48; body unchanged). Cell map: every home from +0x10 to +0x6c carries the same reference count on both sides; above that
+// retail has three 8-byte homes on top (the u step, the V end and case 0's first.z spill, each with its upper dword unreferenced),
+// which shifts the 2-reference cells below them. Forms: the half width written `width * 0.5f` at each use (no local) 573 (2588 B);
+// the clamp of the alpha as an if / else-if 285 (same code); the outer vertex pointer declared after the first vertex's u and v
+// stores 285 (same code); the two edge points as six reals 285 (same code); the four u / v stores moved down to the position
+// stores 373; the next index read ahead of the previous-point update 498 (2600 B). Re-measured: the object index read from the
+// source at its three uses 374 (2588 B); the tint as three statements 447 (2584 B).
+// M3 lane 3 r307 (H2M_FAST with 0x42c50, 0x42b20, 0x43720 and 0x43740, all MATCH each run; control 285 at 2596 B, frame
+// 0xa0). Retail's cell map again: its three top homes are 8 bytes each with only the low dword used, written once and
+// read once with single-precision moves: the negated u step (-0x18 from the entry ESP), the V end (-0x10) and, in case
+// 0, the copy of the point's y kept across the normalize call (-0x08). This build's frame view has all three as 4-byte
+// objects (the two named locals and a scalar piece of `first`), 2 references each. The loop end adds in retail's order
+// already (the step loaded, the u added from its home). Looking for what makes an 8-byte home with 4-byte accesses:
+// the u step declared double 629 (frame 0xac, but the scale and negation go through the x87 stack); the half width as
+// `width * 0.5` with a double literal 576 (frame 0xa8, an x87 multiply); the negation as `0.0 - u_step` 626 (frame
+// 0xa8); the V end as `(real)((double)v_width + v)` 628 (frame 0xa0); case 0's first.z as `(real)((double)z +
+// half_width)` 408 (frame 0xac, 2600 B, an x87 add); the V end as a double local set from the float sum and read back
+// as real 521 (frame 0xa8: the sum goes through x87 and is stored as a dword into the 8-byte home, so a double local
+// read only as real does keep an 8-byte home with a 4-byte store); the V end and the negated step copied into double
+// locals after the float arithmetic 587 / 511 / both 565 (frames 0xa8 / 0xac / 0xa4, x87 transfers). Re-measured on
+// this base: the V end formed at the outer vertex's store, either operand order, 287 / 287 (frame 0xa0); the negation
+// at the advance as `u += -u_step`, `u -= u_step` or `u = -u_step + u` 603 each (frame 0xa8, 2596 B: the negation
+// stays in the loop); those with the V sum at the store 602 each.
+// Lane GA r4 (fast with 0x42c50/0x42b20/0x43720/0x43740, all MATCH each run; control 285 at 2596 B, frame 0xa0, aligned 226,
+// masked 45; 36 trials): kept 214 at retail's 2596 B (frame 0xa8, aligned 201, masked 32, plain-check confirmed): replacing the
+// three raw `(real *)&` color-interpolation loops with a 3-caller typed `color4f_interpolate` helper and typed `color4f
+// next_color` drops 285 -> 223 (recovers frame 0xa8, exact +0x70/+0x74/+0x78..0x80/+0x8c slots and case-0's 8-byte XMM spill,
+// dropping the bogus +0x70 inverse spill; direct 4-field writes give the same 223, loop inside helper 447, typed next_color
+// with raw loops 486); removing case 1/2's `offset_y`/`offset_x` locals (matching case 4) reaches 221; storing the packed pixel
+// via a two-use `dword pixel` in retail's `vertex[0]` then `outer` order reaches 219; writing case 0's edges in natural x, y, z
+// order reaches 214 at 2596 B (all four natural x, y, z spellings — first-then-second, second-then-first, paired, chained x/y —
+// tie 214 at 2596 B). Kept at review without the offset change: case 1/2's two offset locals stay (a computed value written
+// at each of its two uses in place of a local is kept only with a byte match): 215 at 2596 B, plain check. HELD at the
+// batch 346 gate (coordinator 2026-11-25): the 215 form alone flips matched 0xc2d00 (src/unknown_0bffa0.cpp, score 2 at
+// +0x12e, the /GL layout coin flip) in a split build, so the code stays as before (285) and the form is a lead until it can
+// land without that loss. Not kept: case 4 neighbor declared at top of else 341 (342 with pixel, 338/339 on 223, 337 on 219, 238
+// with inline case 1/2 on 285), case 4 vector3d_from_points3d + vector3f_add_scaled 563, case 4 vector3f_scale offset vector
+// 451 (449 with nbr+pixel, 223 on 219), case 4 normal before scale 328, source.uv point2f + definition.uv_scale vector2f 643 /
+// def only 634, state valid arm first 552, both case 1/2 and 4 scaled 444, case 0 pos ptr 482, typed tint fields 442, case 1/2
+// x-before-y on 219 335 / all-xyz-21 329 / all-xyz-12 296, case 0 struct copy 693.
 // @retail 0x42cf0
 bool __stdcall function_42cf0(s_ribbon_vertex *vertices, long unknown, s_ribbon_input *input)
 {
@@ -1356,8 +1857,10 @@ bool __stdcall function_42cf0(s_ribbon_vertex *vertices, long unknown, s_ribbon_
                     side.j = neighbor->position.x - point->position.x;
                 }
                 normalize2d_fast(&side);
-                second.y = point->position.y - side.j * half_width; first.y = point->position.y + side.j * half_width;
-                second.x = point->position.x - side.i * half_width; first.x = point->position.x + side.i * half_width;
+                real offset_y = side.j * half_width;
+                real offset_x = side.i * half_width;
+                second.y = point->position.y - offset_y; first.y = point->position.y + offset_y;
+                second.x = point->position.x - offset_x; first.x = point->position.x + offset_x;
                 second.z = point->position.z; first.z = point->position.z;
                 if (input->normal) normal = *g_4687b0;
             }
@@ -1381,12 +1884,7 @@ bool __stdcall function_42cf0(s_ribbon_vertex *vertices, long unknown, s_ribbon_
                     direction.k = neighbor->position.z - point->position.z;
                 }
                 cross3f(&view, &direction, &side);
-                real length = (real)sqrt(side.k * side.k + side.j * side.j + side.i * side.i);
-                if (!(fabs(length) < 0.0001f))
-                {
-                    real inverse = 1.0f / length;
-                    side.i *= inverse; side.j *= inverse; side.k *= inverse;
-                }
+                normalize3d(&side);
                 second.x = point->position.x - side.i * half_width; first.x = point->position.x + side.i * half_width;
                 second.y = point->position.y - side.j * half_width; first.y = point->position.y + side.j * half_width;
                 second.z = point->position.z - side.k * half_width; first.z = point->position.z + side.k * half_width;

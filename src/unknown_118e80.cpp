@@ -185,9 +185,9 @@ void function_b7360(long object_index);
 void function_bba20(long object_index);
 real function_30bf0(vector3f *vector);
 void function_118e80(long object_index, vector3f *forward);
-bool function_1faf80(long object_index, void const *settings_pointer, vector3f const *control,
-	real threshold, vector3f *facing, real *turn);
-void function_11f0d0(vector3f *position, vector3f *forward, vector3f const *target, real rate, real max_angle, real scale);
+bool function_1faf80(long object_index, vector3f *facing, void const *settings_pointer, vector3f const *control,
+	real threshold, real *turn);
+void function_11f0d0(vector3f *forward, vector3f const *target, real rate, vector3f *position, real max_angle, real scale);
 void function_11d180(vector3f const *in, vector3f const *up, vector3f *forward, vector3f *left, vector3f *out);
 real function_11ce20(vector3f const *a, vector3f const *b);
 void object_dispatch_moved(long object_index, long a, long b, long c);
@@ -206,13 +206,12 @@ struct s_facing_definition_1197b0
 
 PRIVATE __forceinline void world_up_1197b0(long object_index, vector3f *up)
 {
-	s_forward_object_header *headers = (s_forward_object_header *)g_4e0300->data;
-	s_forward_object *object = headers[object_index & 0xffff].object;
+	s_forward_object *object = ((s_forward_object_header *)g_4e0300->data)[object_index & 0xffff].object;
 	if (object->parent_index == NONE)
 		*up = object->up;
 	else
 	{
-		s_forward_object *parent = headers[object->parent_index & 0xffff].object;
+		s_forward_object *parent = ((s_forward_object_header *)g_4e0300->data)[object->parent_index & 0xffff].object;
 		transform4x3f *matrix = (transform4x3f *)((byte *)parent + parent->nodes_offset + object->parent_node * 0x34);
 		real i = object->up.i, j = object->up.j, k = object->up.k;
 		up->i = matrix->up.i * k + matrix->left.i * j + matrix->forward.i * i;
@@ -220,180 +219,9 @@ PRIVATE __forceinline void world_up_1197b0(long object_index, vector3f *up)
 		up->k = matrix->up.k * k + matrix->left.k * j + matrix->forward.k * i;
 	}
 }
-// MiniMax E (11-16): no new form, no lower score (218): BLOCKED-BY 0x11f0d0 (src/unknown_11eed0.cpp) - that callee's named double local and double parameter give this function its 8-byte stack parity under LTCG, so the frame stays 0x78 against retail's 0x6c and ESI is still saved in the prologue where retail pushes it after the 0x1faf80 exit.
-// MiniMax E (11-15): no form kept, the body is the original one again; the reduced image (--fast, one
-// address) prefers the speed scale read twice from the definition (222 -> 213), one basis vector shared
-// between the first 0x11d180's left output and the later calls' forward output (213 -> 197) and the
-// temporary velocity copied before the world-up call (197 -> 111), but every one of them is worse in the
-// full build (215 differing instructions for the original body, 224 with the speed scale, 228 with the
-// velocity copy, 257 with the shared basis vector, 261 with all three), so the original body is kept.
-// MiniMax D (11-06, not kept at m3 review): 241 -> 208 with the temporary velocity copied only in the else
-// arm (then unset on the max_angle == 0 && acceleration == 0 path, which can still reach 0x11f0d0: a
-// behaviour change), the position copied into that same local, the first 0x11d180 call's left output
-// written into the later basis-forward local and the 0x11ce20/dot3f arguments swapped; copying the velocity
-// after the if/else, as retail, gives retail's slot packing (--fast 99) but 264 in the full build. The
-// frame stays 0x70 against retail's 0x6c. build/held/mmd-1106-1197b0-slot-steering.patch
-// MiniMax H (11-04): the temporary velocity scoped so the position copy reuses its slot 256 at
-// retail's 1030 bytes; not kept, the frame stays 0x78 and the score rises.
-// MiniMax E (11-01): no new form, no lower score; left: frame 0x78 against retail's 0x6c, the
-// basis/position homes and the early ESI save (the 36-point form needs 0x11f0d0 in
-// src/unknown_11eed0.cpp).
-// MiniMax C (11-16): score 218 (was 218): no new form, no lower score; BLOCKED-BY 0x11f0d0
-// (src/unknown_11eed0.cpp): its named `double s` (and `double angle`, and its acos helper's double
-// return) makes this function keep 8-byte stack parity under LTCG, so the frame stays 0x78 against
-// retail's 0x6c and ESI is still saved in the prologue where retail pushes it after the 0x1faf80 exit.
-// score 218 (was 218; fast with callers, b6B walk below): BLOCKED-BY 0x11f0d0. Our frame is 0x78 with ESI saved in the prologue; retail's
-// score 218 (was 220; fast with callers, b6B walk below): BLOCKED-BY 0x11f0d0. Our frame is 0x78 with ESI saved in the prologue; retail's
-// is 0x6c with ESI pushed after the 0x1faf80 exit and popped after the dispatch call. The cause is
-// 0x11f0d0's named `double s` (and `double angle`, and its acos helper's double return): under LTCG a
-// callee's double local makes this function keep 8-byte stack parity, so it pads its frame and cannot
-// save ESI late. Retail's 0x11f0d0 divides in float (fdivr [step]) and multiplies each component in
-// double without folding the last multiply (fld; fmul st(1); ...; fstp st(0)); a double parameter of an
-// inlined helper gives that code without the alignment need, a double local or any float form does not.
-// Earlier: retail's first 11d180 call writes the cross product into the stack slot its later two calls
-// write the rotated forward into: the position in a nested block (242), that first call's fourth
-// argument (260), both (258). The basis and position stack homes still differ; the eight vector locals
-// keep the homes they have here. Frame 0x78/0x6c, early ESI save and basis/position homes remain.
-// Earlier baseline: Frame 0x78 versus 0x6c, early ESI save and basis/position homes remain.
-// Earlier: Frame 0x78 versus 0x6c; early ESI save and basis/position homes remain.
-// frame 0x78 versus 0x6c; early ESI save and basis/position homes remain.
-// Depth zero 536; depth one 235; target size 429; ordinary world-up inline 465;
-// shared-left output with one exit 233 (two-point gain dropped).
-// Branch-scoped velocity 248; scalar point setter 255; parent-transform first 237;
-// entry flag mask 278; active-angle first 235.
-// Frame and basis/position homes still differ.
-// normalized forward shared 265; basis scratch roles reused 269; velocity/basis scratch shared 252;
-// shared forward and scoped velocity 257; early position snapshot 263.
-// Frame 0x78 versus 0x6c; basis/position homes remain. Shared speed scale 226 kept; left/velocity scratch 252; zero-source memcpy 235; angle-limit lifetime 233; accepted-up first 255 (plain).
-// Frame 0x78 versus 0x6c; basis/position homes remain. Speed-arm scalars 270;
-// acceleration first 226; scalar names 226; early turn-velocity capture 226; zero velocity after
-// world-up 220 kept (plain).
-// Frame 0x78 versus 0x6c and basis/position homes remain. Selected up buffer
-// 269; normalized forward at third call 222; at second call 265; all calls with retained scale
-// and late zero 265; selected up plus shared normalized forward 301 (plain).
-// Frame 0x78 versus 0x6c and basis/position homes remain.
-// Angular/basis scope 220; angular-only scope 220; scoped angular/position names 220;
-// scoped branch zero 242; basis copies 220; angular copies 220; common exit 218;
-// scoped point setter 242 (plain); two-point gain dropped.
-// Frame 0x78 versus 0x6c; velocity/basis/position homes remain.
-// zero after first basis 240; zero after second basis 240; turn velocity before guard 274; basis role
-// reuse with scale 260; turn zero before guard 220.
-// Existing world-up object input 269; header-base input 220; vector return 285; real rotation member 247;
-// position aggregate initializer 242.
-// Round 110: direct scale on late-zero frame 232; native velocity aggregate 237; const metadata 220; inline basis 220; inline forward 220 with caller loss; symmetric angle order 218 (two-point gain dropped).
-// Round 112: First left/output shared 259; later shared 260; all shared 262; second only 258;
-// third only 219 (one-point gain dropped); shared default velocity 242; native world-up input 295.
-// Both local-first final dot products 222; world-up source-field rereads 273; read-only parent/matrix
-// views 220; position callback scope 242 (retail length); CRT unparented up copy 220.
-// Existing node getter 283; native matrix advance 220; both default CRT copies 220; getter plus
-// default copies 283; turn transfers 220; turn transfers plus late zero 220; world-up pointer
-// result 220; world-up parameter order 220. Original body/private helper restored; frame 0x78
-// versus 0x6c and early ESI/basis/position homes remain.
-// Round 132: separate input-up and parent metadata 275; native carriers 276; output-first
-// 275/276; actual header input 275/276; header input plus output-first 275/276.
-// All input-splitting contracts regress; existing producer, late zero and basis roles restored.
-// Round 250: Entry basis/position/all native workspaces 220/220/220; discarded-forward name 220;
-// complete basis/phase names 220/220; entry basis plus basis names 220; entry workspaces plus phase
-// names 220. Frame 0x78/0x6c and early ESI/basis/position homes remain.
-// Round 153: Actual up/forward/both/turn/up-turn/forward-turn/all three field receivers
-// 249/253/253/276/261/283/260; requested-forward/all four 266/256. Default-vector pointer observed
-// once, alone/with turn/with all three fields 240/251/292. Whole original body restored.
-// Round 252: Final orientation predicates in bool/byte/short/long domains 251/251/259/257; short-circuit
-// refined results 222/222/222/222. Original comparisons and every vector/callback role restored; frame
-// 0x78 versus 0x6c and early ESI/basis/position homes remain.
-// Round 80: retail's frame packs the position copy into the temporary velocity's slot and gives the
-// first basis call its own left output (sharing the later forward output's slot). Position copied
-// inside an inline helper gives the 0x6c frame under --fast, 269 plain (object re-looked-up); from the
-// cached object 243 (1030 bytes); plus the zero velocity before world-up 247 (zero-vector copies now
-// as retail); plus a separate first left 259; plus the speed scale read at each use 238. The early
-// ESI save and a 4-byte pad come from 0x11f0d0's double locals (angle, s) once the caller 0x118700 is
-// in the image: with both real, --fast with the caller gives retail's late ESI. `real angle` keeps
-// 0x11f0d0 identical; `real s` or the quotient written per component fold its last multiply (2 -> 89).
-// Lane 9 r29 (plain): `real angle` in 0x11f0d0 220 (identical); `real s` there 220 here
-// (--fast showed 200 with the late ESI, a reduced-image artifact; 0x11f0d0 2 -> 89), also as
-// `step / (real)sqrt(dist2)`; the four basis vectors declared in reverse 220; position renamed 220.
-// Round 58 (fast, reduced baseline 200 versus plain 220): angle-helper inline declaration 200;
-// static-inline vector position setter 217; world-up position output before/after the up result 206/205;
-// world-up output order 205; position declaration order 205; entry position with inline store 205;
-// scoped temporary velocity with inline position store 205. Original helper and body restored.
-// Round 30: Complete parent-handle long/dword lifetimes 220/220; transform-first arms with those
-// handles 227/227; separate outlined producer original/transform-first 472/472; outlined handle
-// long/dword pair 472/472. Original forced producer, input copies and all body code restored.
-// Round 34: Complete parent-transform value/const-value/reference/const-reference inputs
-// 329/329/220/220; those four with complete native up inputs 353/353/295/295.
-// Original producer and body restored; frame, early save and basis/position homes remain.
-// Round 390: Complete period/default-vector observations and per-use definition acquisition,
-// seven subsets plus native double period 279/242/313/263/296/297/321/341. Original body and helper restored.
-// Round 188: native point/vector position with memcpy/memmove, original then entry
-// uninitialized declarations: 220/220/223/223/220/220/223/223. Memmove reaches retail
-// 1030-byte length but regresses; original position transfer and body restored.
-// Round 211: outgoing up/forward/turn overlap-safe transfers in all seven subsets, then all three
-// with the late position transfer, scores 224/223/233/223/233/230/241/251. Original executable
-// form restored.
-// Round 230: complete object-element observations alone 326; with saved header base 294;
-// with named slot 305; with both 292; those four with per-use tag elements
-// 382/349/422/332. Original body and producer restored.
-// DL round 206: existing matrix/vector, matrix3x3/vector and axes-vector producers
-// 220/296/296; early-arm callee inline 220; producer/inline pairs 220/296/296;
-// early-arm callee forced 1340. All producer, body and external declarations restored.
-// Round 100 (lane 7, plain unless noted): the temporary velocity (with world-up and the basis calls),
-// the first basis call's left, the later forward/left pair and the position each in their own block
-// give retail's slot packing (0x6c) but a 4-byte pad and the early ESI 260; without the position block
-// 266 (--fast 94 with the late ESI, a reduced-image artifact); 0x11ce20 called (&target_up, &up), as
-// retail's ECX/EDX setup implies, 218 (--fast 200); the speed scale read at each use 232 (--fast 190);
-// both 230. Diagnostics with the block-scope form: 0x11f0d0's double locals and acos return as real 73
-// (frame 0x6c, retail's late ESI; 0x11f0d0 2 -> 89, its last multiply folds); angle and acos real with
-// `double s` kept 260 (0x11f0d0 2); the difference written per use with a real scale 73 (0x11f0d0 81,
-// 0xc60c0 401 -> 416); an inline helper with a double scale parameter for the three position components
-// 73 with 0x11f0d0 unchanged at 2 (0xc60c0 401 -> 416), not kept: a new one-caller helper without a match.
-// On that helper form (0x11f0d0 with `real angle` and the double-parameter step): the block scopes 73;
-// plus both final dots with the local first 73; plus 0x11ce20 called (&target_up, &up) 71; with that
-// call alone 71; plus the speed scale read at each use 37 (plain; 0xc60c0 416); plus the final stores
-// forward-first 38; plus the dots local-first 37; plus world-up's two lookups read straight from the
-// pool, no table local (--fast) 36. Left at 36: the forward dot's i product order, the final stores
-// (retail interleaves both copies, ours writes the forward copy through `lea ecx`), and the second
-// 0x11f0d0 call re-deriving &up (`lea esi`) where ours copies EBX.
-// Round 244: complete ordinary-path requested-forward values via native/const,
-// aggregate/const, memcpy/memmove and entry copy/memmove constructions
-// 295/295/264/264/295/314/295/314. Original input observations and body restored.
-// Round 288: plain world-up component rows with long/short/dword/word counters,
-// scalar/native-vector captures 224/318/224/318/295/300/295/300.
-// Original producer and body restored; frame, early-save and basis homes remain.
-// Round 126 (lane 8, plain): 0x11ce20 called (&target_up, &up) 218 (re-measured; under the bar); on it: speed
-// scale read at each use 230; forward stored before up 219; frame rate read once into a local for its three uses
-// 279 (1052 bytes); the angle test inverted with the copy arm first 240. Still BLOCKED-BY 0x11f0d0's double local.
-// Round 207 (lane 3, fast): on 0x11f0d0's position step, the existing scale_vector_by_double into the
-// difference then vector3f_add 220 here (0x11f0d0 2 -> 162, 933 bytes: each product is rounded and stored);
-// the existing vector3f_add_scaled with a real quotient 220 (0x11f0d0 89, its `double angle` still pads
-// this frame); here: turn velocity declared before forward 224; world-up computed before the forward
-// branch 285 (1010 bytes); the second turn's scale as `acceleration + acceleration` 224.
-// Round 400: complete ordinary zero-limit/admission results in bool, byte,
-// short and long domains 249 each, 1030/1030 bytes. NOT kept: no gain or
-// match; original scalar tests and body restored. Frame and early save remain.
-// DH384: shared xyz requested/default/turn/orientation/all native transfers
-// 256/262/289/260/361; complete point-helper transfers 361; all-output zero
-// construction 392, with shared transfers 491. NOT kept: all regress and grow;
-// the native 0x6c frame, late ESI and basis/position homes remain unresolved.
-// World-up row first sums/results at each publication 220/220; all first sums/results
-// before stores 224/225; sequential rows 220; early first products 225; all sequential
-// results 225; native output aggregate 299. NOT kept: ties or regressions; original restored.
-// Walk b6B (11-06, vs retail 0x1197b0, statement by statement; fast scores with callers 0x118700 and callee
-// 0x11f0d0 in the image, which reproduces the full build's 220): no behaviour difference found. Offsets, the
-// flags bit 4 test (0x1197e8-0x1197f8), the speed_mode == 1 scale (0x119829-0x119875), the zero-limit test with its
-// forward/velocity copies (0x119878-0x1198c3), the 0x118e80/0x11f0d0 arguments (0x1198c5-0x119907), the world-up
-// parent/matrix sums (0x11995a-0x119a04: up, left, forward term order as the helper), the angle > max_angle * rate
-// direction (0x119a5c, jbe 0x119aa7), accel * 2 (0x119a67), both dots (< 0.9999f: 0x119b2b ja, 0x119b59 jbe) and the
-// final stores (0x119b5b-0x119bab) all agree. The 0x11ce20 call is now (&target_up, &up): retail loads ECX = up and
-// EDX = target_up (0x119a3e, 0x119a40), and our own compile of the matched 0x11ce20 puts the first parameter in EDX
-// (flexible_chain.cpp makes the same call); the angle is symmetric, so this is call setup, not behaviour: 220 -> 218.
-// Measured and NOT kept (fast, with callers): retail's order of copying the zero temporary velocity before the
-// world-up inline (0x119915-0x119921 precede 0x119925) 226 (224 on the 218 form; early ESI save stays); speed scale
-// read at each use as retail's two loads (0x119856, 0x11985a) 230; forward dot with swapped arguments (retail's
-// i product loads the new forward first, 0x119b47) 218 (no change); first basis call's left written into forward2
-// (retail's first left and second forward share 0x11d180's slot, 0x119a1d-0x119a35) 260.
-// The world-up matrix sums stay a private helper: matrix_transform_vector (matrix_transform.h, not included here)
-// adds forward first, retail adds up, left, forward (0x11998b-0x1199a1), and vector3f_rotate_into_axes sums in
-// another order per component, so neither fits and neither is used. Nothing new: no new include, helper or double.
+/* object_up and object_forward are initialised eight local symbols apart on purpose (ahead of the zero velocity, and
+   ahead of the position block): the compiler orders each agreement's i product by the field pointer's symbol number
+   modulo 8, and retail's order (the local's component loaded first in both) needs both numbers at a multiple of 8 */
 // @retail 0x1197b0
 void function_1197b0(long object_index)
 {
@@ -401,51 +229,60 @@ void function_1197b0(long object_index)
 	s_facing_definition_1197b0 *definition = (s_facing_definition_1197b0 *)g_4e3b44[object->definition_index & 0xffff].bytes;
 	if ((bool)((definition->flags >> 4) & 1))
 	{
-		function_1faf80(object_index, definition->settings, &object->control, 0.9f, &object->requested_forward, &object->turn);
-		return;
-	}
-	real max_angle = definition->max_angle;
-	real acceleration = definition->acceleration;
-	if (object->speed_mode == 1)
-	{
-		real speed_scale = definition->speed_scale;
-		max_angle *= speed_scale;
-		acceleration *= speed_scale;
-	}
-	vector3f forward, turn_velocity;
-	if (max_angle == 0.0f && acceleration == 0.0f)
-	{
-		forward = object->requested_forward;
-		turn_velocity = *g_4687a4;
+		function_1faf80(object_index, &object->requested_forward, definition->settings, &object->control, 0.9f, &object->turn);
 	}
 	else
 	{
-		function_118e80(object_index, &forward);
-		turn_velocity = object->turn_velocity;
-		function_11f0d0(&turn_velocity, &forward, &object->requested_forward, g_510c54->rate, max_angle, acceleration);
+		vector3f turn_velocity;
+		vector3f up, new_forward;
+		vector3f *object_up;
+		{
+			vector3f target_up, first_left, basis_forward, left;
+			real max_angle = definition->max_angle;
+			real acceleration = definition->acceleration;
+			if (object->speed_mode == 1)
+			{
+				max_angle *= definition->speed_scale;
+				acceleration *= definition->speed_scale;
+			}
+			vector3f forward;
+			if (max_angle == 0.0f && acceleration == 0.0f)
+			{
+				forward = object->requested_forward;
+				turn_velocity = *g_4687a4;
+			}
+			else
+			{
+				function_118e80(object_index, &forward);
+				turn_velocity = object->turn_velocity;
+				function_11f0d0(&forward, &object->requested_forward, g_510c54->rate, &turn_velocity, max_angle, acceleration);
+			}
+			object_up = &object->up;
+			vector3f temporary_velocity = *g_4687a4;
+			world_up_1197b0(object_index, &up);
+			function_11d180(&forward, &object->requested_up, &new_forward, &first_left, &target_up);
+			function_11d180(&forward, &up, &basis_forward, &left, &up);
+			if (function_11ce20(&target_up, &up) > max_angle * g_510c54->rate)
+			{
+				function_11f0d0(&up, &target_up, g_510c54->rate, &temporary_velocity, max_angle, acceleration * 2.0f);
+				function_11d180(&forward, &up, &basis_forward, &left, &up);
+			}
+			else
+				up = target_up;
+		}
+		vector3f *object_forward = &object->forward;
+		{
+			point3f position = object->position;
+			object_dispatch_moved(object_index, (long)&position, (long)&new_forward, (long)&up);
+		}
+		if (dot3f(object_up, &up) < 0.9999f || dot3f(object_forward, &new_forward) < 0.9999f)
+		{
+			*object_up = up;
+			*object_forward = new_forward;
+			function_bba20(object_index);
+		}
+		object->turn_velocity = turn_velocity;
 	}
-	vector3f up;
-	world_up_1197b0(object_index, &up);
-	vector3f temporary_velocity = *g_4687a4;
-	vector3f new_forward, target_up, left, forward2;
-	function_11d180(&forward, &object->requested_up, &new_forward, &left, &target_up);
-	function_11d180(&forward, &up, &forward2, &left, &up);
-	if (function_11ce20(&target_up, &up) > max_angle * g_510c54->rate)
-	{
-		function_11f0d0(&temporary_velocity, &up, &target_up, g_510c54->rate, max_angle, acceleration * 2.0f);
-		function_11d180(&forward, &up, &forward2, &left, &up);
-	}
-	else
-		up = target_up;
-	point3f position = object->position;
-	object_dispatch_moved(object_index, (long)&position, (long)&new_forward, (long)&up);
-	if (dot3f(&object->up, &up) < 0.9999f || dot3f(&object->forward, &new_forward) < 0.9999f)
-	{
-		object->up = up;
-		object->forward = new_forward;
-		function_bba20(object_index);
-	}
-	object->turn_velocity = turn_velocity;
 }
 
 struct s_impulse_definition_119020
@@ -1103,7 +940,9 @@ struct s_biped_physics_move;
 struct s_118700
 {
     long field_0;
-    byte field_4[0x14c];
+    byte field_4[0x134];
+    vector3f field_138;
+    byte field_144[0xc];
 };
 
 struct s_118701
@@ -1131,6 +970,58 @@ void function_1e6120(s_biped_physics_output *arg_0, void *arg_1, real arg_2, boo
     bool arg_5, real arg_6);
 void __stdcall function_1e55d0(s_biped_physics_move *arg_0, void *arg_1, s_biped_physics_output *arg_2);
 
+// score 14 (was 14; 43 before): the 0x119bc0 result has its own named bool, which is stored into the move output's byte member
+// and passed to 0x1c4b00 from that local, so the copy of the move output's velocity now loads the object before the
+// source's first component and keeps the destination pointer in eax where this build keeps it in edx; retail still
+// spills the result to a stack byte of its own and reloads the containing dword where this build keeps it in al.
+// MiniMax D (11-20, run 131): no new form, no lower score (14, 1034 bytes): removing the move output's byte member store measures 90 and moving it after the +0x88 copy measures 11, and that one is a statement order kept only with a byte match, so both spellings are restored; retail hoists the copy's source component above the stores through the object pointer and spills the 0x119bc0 result to a stack byte that it pushes as a dword, where this build keeps the result in al and the tail needs 0x1c4b00's bool formal: BLOCKED-BY 0x1c4b00 (src/unknown_1c25a0.cpp).
+// MiniMax H (11-20): no new form, no lower score (14): retail spills the 0x119bc0 result to a stack byte and pushes the dword; this build keeps it in AL; that needs 0x1c4b00's bool formal in other files.
+// MiniMax D (11-20): no new form, no lower score (14, 1034 bytes): retail's block after the 0x119bc0 call still differs
+// in the tail (retail spills the 0x119bc0 result to a stack byte in the dead definition pointer's slot and pushes the
+// containing dword, this build keeps the result in al) and in the copy's load order (retail hoists the source's first
+// component above the stores through the object pointer, this build does not).
+// A typed vector member at the object's +0x88 (its unknown88, with the old value90 read rewritten as that member's k)
+// and the copy written through the member give byte-identical code (14, 1034 bytes), so the copy's spelling is not what
+// differs; the hoist needs the source local's address known not to escape, and the 0x1c4b00 call makes it escape.
+// Still BLOCKED-BY 0x1c4b00 (bool formal and its 14 declarations, in other lanes' files), 0x1ec690 and 0x1eb6f0.
+// MiniMax S (11-20): no new form, no lower score (14): the tail differs only in the force flag, ours keeping the 0x119bc0 result in al and pushing it zero extended where retail spills it to a byte home and pushes the containing dword, which needs the last parameter of 0x1c4b00 to be a bool in its definition and in its declarations, and those live in other files.
+// M3 lane 3 r272 (fast with 0x1c4b00 and its callers; control 14, aligned 14, masked 6): the result read through a
+// `bool const &` for the member store and the force 14 (same code); that reference without the member store 90; a `const &`
+// to the re-fetched object pointer for the copy 41; a `vector3f const &` to the move output's velocity for the copy and the
+// call 14 (same code). Diagnostic, HELD (build/r272/held-0x118700.patch, code back to main): the r258 held form (0x1c4b00's
+// last parameter `bool` in its definition and all 13 declarations, the inline write helper, +0x88 typed as a vector)
+// re-measured on this body 6 (aligned 3; contributor 0xe24f0 579 -> 601, 0x10b010 19 in the reduced image only); that form
+// with the member store kept 91. Still BLOCKED-BY 0x1c4b00 (six of its declaration files are other lanes' this round),
+// 0x1ec690 (its draft sits disabled in another lane's file) and 0x1eb6f0: the copy's j/k loads wait on the move output's
+// escape through 0x1e55d0.
+// M3 lane 14 r112 (fast; control 14): the member store after the 0x1c4b00 call 96 (1041 B); after the velocity copy,
+// before the call 11 (three points, the force still widened by `movzx edx, al`; not kept); that with the member passed as
+// the force 11; the object looked up before the member store 40; a named pointer to the move output's velocity for the
+// copy and the call, member store after the copy, 11. The member store is never read afterwards (a dead store that only
+// moves the scratch rotation). Still BLOCKED-BY 0x1c4b00 (its bool formal; declarations in other lanes' files this round).
+// M3 lane 14 r114 (fast; control 14, aligned 14): the 0x1c4b00 linear argument as the object's own +0x88 copy 29 (aligned
+// 18); the re-fetched object held as a byte pointer for the copy 14 (same code); the member and the local set by one chained
+// assignment 14 (same code); the member set from the call and the force read back from the member after the lookup 97
+// (1039 B); a named pointer to the move output's velocity for the copy and the call 14 (same code). Three of 0x1c4b00's
+// declaration files (src/unknown_1eb8a0.cpp, src/unknown_0b7740.cpp, src/unknown_1e67a0.cpp) are other lanes' this round.
+// MiniMax A (11-18): the 0x119bc0 result now has its own named bool, which is stored into the move output's byte
+// member and passed to 0x1c4b00 from that local: 14 (was 43). The force argument's own zero extension and the member's
+// slot are what still differ; retail still spills the result to a stack byte of its own and reloads the containing dword.
+// Dropping that member store measures 90, so the store stays.
+// Before, 43 (was 43): m3 lane 9 r134 (fast; the stacked score lines below merged into this one note). Ours differs only
+// MiniMax A (11-18): no new form, no lower score (43): the tail still differs where retail spills the 0x119bc0 result to a stack byte and pushes the containing dword where this build keeps the result in al, and that shape needs 0x1c4b00's last parameter to be a bool in its definition and in its 14 declarations, which live in other files: BLOCKED-BY 0x1c4b00.
+// Earlier at 43 (was 43): m3 lane 9 r134 (fast; the stacked score lines below merged into this one note). Ours differs only
+// from the 0x119bc0 result on: retail keeps it in its own stack cell [esp+0x14] (shared with the rounding temporary),
+// pushes that dword, and every later scratch register follows; ours stores it in the move output's byte member and
+// zero-extends it, one scratch step ahead from there on. A bool local for it (long force) 90 (1034 bytes: the tail
+// takes retail's scratch registers, but the value stays in AL for `movzx edx, al`, one row short), the same with an
+// explicit `(long)` 90; the object re-fetched before the 0x119bc0 call 46 (1036 bytes); the copy through memcpy 43
+// (same code); the member typed bool 43 (same code). Diagnostic, HELD (build/r134/held-0x118700.patch, code back to
+// main): 0x1c4b00's force as bool in its definition and all 14 declarations with the bool local 40 fast (retail's
+// spill and dword push; left are the copy loading the object before the source's i and the tail rotation; 0x1c4b00 and
+// its matched callers still match, 0xe24f0 579 -> 601, 0x10b010 19 in the reduced image only as round 82 found).
+// Still BLOCKED-BY 0x1c4b00 (its definition is in src/unknown_1c25a0.cpp, held by another lane this round).
+// MiniMax S (11-16): 45 (was 92): the 0x119bc0 result is stored in the physics-move struct's byte member, so the byte store retail makes appears here too and the force argument is widened out of that member instead of straight out of al; the argument's own zero extension and the member's slot are what still differ.
 // MiniMax E (11-16): no new form, no lower score (92): the frame is 0x1f0 as in retail and the first 200 aligned rows match; the tail still differs where retail spills the 0x119bc0 result to a stack byte and pushes the containing dword where this build keeps the result in al, and that shape needs 0x1c4b00's last parameter to be a bool in its definition (src/unknown_1c25a0.cpp) and in its declarations, which live in files this lane may not edit. Still BLOCKED-BY 0x1c4b00.
 // MiniMax I (11-16): no new form, no lower score (92): the first 200 aligned rows match and the tail still
 // diverges where retail spills the 0x119bc0 result to a stack byte and pushes the containing dword where this
@@ -1175,12 +1066,13 @@ void __stdcall function_1e55d0(s_biped_physics_move *arg_0, void *arg_1, s_biped
 // MiniMax D (11-15): no new form, no lower score (92): the score is still mostly the one-row shift from the movzx of
 // the force argument, which needs 0x1c4b00's last parameter declared a bool in files this lane may not edit, and the
 // squared length still sums the three components in the order the compiler picks where retail sums them from k down.
-// MiniMax C (11-16): score 92 (was 92): no new form, no lower score; the frame is 0x1f0 as in retail, but the
+// MiniMax C (11-16): 92 (was 92): no new form, no lower score; the frame is 0x1f0 as in retail, but the
 // score is still mostly the one-row shift from the zero extension of the force argument, which needs
 // 0x1c4b00's last parameter declared a bool in files this lane may not edit (BLOCKED-BY that file), and the
 // squared length still sums the three components in the order this build picks where retail sums them from
 // k down.
-// score 92 (was 94): frame 0x1f0 agrees; basis MOV/LEA, squared-component loads and force-result
+// MiniMax E (11-17): no new form, no lower score (43): the tail still differs where retail spills the 0x119bc0 result to a stack byte and pushes the containing dword where this build keeps the result in al; that shape needs 0x1c4b00's last parameter to be a bool in its definition and in its 13 declarations, in files this lane may not edit (BLOCKED-BY 0x1c4b00).
+// Earlier (43, was 45): frame 0x1f0 agrees; basis MOV/LEA, squared-component loads and force-result
 // publication differ; the force formal still requires a zero extension. Round 85 (m3 lane 16): 0x1e5af0's
 // parameters as (physics, forward, up, output) give the first 0x1e5af0 call retail's EAX/ECX/EDX setup (94 -> 92).
 // MiniMax H (11-04): the squared length written as i*i + j*j + k*k 94; the component order
@@ -1314,6 +1206,142 @@ void __stdcall function_1e55d0(s_biped_physics_move *arg_0, void *arg_1, s_biped
 // block's top 42/42; the object fetched before the 0x119bc0 call 42; the squares in i, j, k order 42 (all the same code).
 // Diagnostic: one to three unused `long` locals on it 42 each. Left there: the squares' i/k load order and the velocity
 // copy into the object (retail loads the source's i before the object pointer, every later scratch register follows).
+// MiniMax I (11-17): no new form, no lower score (45): the squared length's three components still load in the
+// order the compiler picks, and the 0x119bc0 result still travels in al where retail pushes the containing dword,
+// which needs 0x1c4b00's last parameter declared a bool in a file this lane may not edit.
+// b12D (11-17) walk against retail, fast build on r846: every statement, offset, immediate, call argument and jcc
+// sense lines up with retail (the one float branch is comiss/jbe at 0x118996/0x11899d, so NaN skips as in ours;
+// constants 1.0f 0x45dbc0, 0.0f 0x45dbd8, 0.2f 0x45dc5c); no behaviour difference found. Kept, 45 -> 43 (1035
+// bytes): the squared length through the shared length_sq3f (used elsewhere in this file) on a vector3f member at
+// 0x138 of the local output struct gives retail's k, j, i loads (0x11895e, 0x11896e, 0x11897e); the hand-written sum
+// via a pointer cast compiled i, j, k. Not kept (match-only, fast): the 0x119bc0 result in a bool/long union read as a
+// dword gives retail's `mov [esp+0x14], al ... mov edx, [esp+0x14]; push edx` (0x1189d4, 0x1189f2), 1034 bytes, 40;
+// a word local 12 (movzx ax, al); bool/long locals 90/91; a function-pointer cast to a bool formal changes 0x1c4b00's
+// call convention, 145. Left on the union form: retail loads the copy's i into ECX (0x1189c9) before the esi reload
+// and the byte store (0x1189d4) and takes the object into EAX; ours loads the object first, and the rest rotates.
+// Tried there: the copy through a named pointer / memcpy / source pointer 40/40/40, per-member real stores 47/101,
+// refetch before the 0x119bc0 call 40, before the squares 59. A match needs 0x1c4b00's bool formal (14 declarations).
+// The velocity preload and force byte home still differ. Shared signed slot index 43, low-word slot 283,
+// signed header byte offset 43, unsigned header byte offset 283. The same four with a separate Boolean force
+// result: 90, 287, 90, 287. Narrowed slots move the first difference into the opening lookup. Body restored.
+// M3 lane 3 r258 (fast with 0x1c4b00 and all its callers; control 43): HELD, needs the owners' OK
+// (build/r258/held-0x118700.patch, code back to main). Retail's block after the 0x119bc0 call is one inlined helper: the
+// object lookup, `if (linear)` / `if (angular)` copies into +0x88 / +0x94, then the 0x1c4b00 call with the caller's bool
+// passed straight through (0x1189c9-0x1189f9: the bool spilled to its own cell and its dword pushed). Written that way
+// (a file-local inline helper, the object's +0x88 typed as a vector) with 0x1c4b00's last parameter `bool` in its
+// definition and all 13 declarations: 6 at 1034 bytes (aligned 2: the copy loads j and k one step later than retail);
+// the helper with the parameter left `long` 93 (1034 bytes, the flag stays in AL for a movzx); the bool formal without
+// the helper 40 (re-measure of the earlier held form). On the 6 form, same code each: a destination pointer local, raw
+// casts, const pointers, forceinline, the 0x119bc0 call as the argument. The last two rows come from the output local's
+// address: retail hoists the copy's loads above the stores through the object pointer, which this compiler does only
+// when the source local's address is known not to escape (compile-only probe: a source passed to an opaque function
+// gives our order, one that stays in visible code gives retail's). The local goes to 0x1e55d0, which hands it on:
+// with every callee of 0x1e55d0 given NULL in its place (diagnostic, restored) this function MATCHES in the fast check;
+// kept alone, the 0x1ec690 call (a stub, not yet written) or the 0x1eb6f0 call each brings the 6 back, the other five
+// callees do not. A match therefore needs the bool formal (three declarations sit in other lanes' files this round and
+// a contributor's 0xe24f0 moves 586 -> 601), this helper, 0x1ec690 written as real code and 0x1eb6f0's chain
+// (0x1eb8a0, 0x109fd0) keeping its output to itself. BLOCKED-BY 0x1c4b00 (declarations), 0x1ec690 and 0x1eb6f0.
+// MiniMax A (11-17): no new form tried this round, no lower score (43): the tail still differs where retail spills the 0x119bc0 result to a stack byte and pushes the containing dword where this build keeps the result in al; that shape needs 0x1c4b00's last parameter to be a bool in its definition and in its 14 declarations, which live in other files. BLOCKED-BY 0x1c4b00.
+// M3 lane 8 r186 (fast with 0x119020/0x119c10/0x1c4b00/0xb7740, matched throughout; control 14): retail's block after the
+// 0x119bc0 call (object looked up again, the linear copy into +0x88, no update call) has the shape of the existing
+// velocity setter 0xb7740 inlined with its last argument true, followed by the 0x1c4b00 call, the pair the file's two
+// other 0x1c4b00 sites write with false. Written so (`function_b7740(arg_0, &local_11.field_c, NULL, true);` for the
+// lookup and copy) 307 at 1004 bytes: 0xb7740 stays a call (its file is built /Ob1, so it is inlined nowhere) and the
+// shared masked index loses its slot; BLOCKED-BY 0xb7740's file flags for that form. The copy through a copy of that
+// file's forceinline write helper (object, linear, NULL) 41; lookup, both writes and the 0x1c4b00 call in one inline
+// helper with a bool force formal 41 (same code), without the member store 93, with a long force formal 41. All keep
+// the flag in AL for a `movzx`; the stack byte and dword push still need 0x1c4b00's bool formal (four of its
+// declarations sit in other lanes' files this round). Body unchanged.
+// M3 lane 4 r220 (fast with 0x119bc0 and 0x1c4b00, control 14): diagnostic, restored: 0x1c4b00's last parameter `bool` in
+// its definition and all 14 declarations (seven of those files are other lanes' this round) 90 with the member store
+// (1038 bytes), 40 without it (retail's stack byte and dword push; the copy still loads the object before the source's i,
+// 0x10b010 19 in the reduced image). On the kept form: the result as `bool const` 14; a named pointer to the move
+// output's velocity for the copy and the call 14; memcpy for the copy 14 (same code each); the result assigned straight
+// to the member and the member passed as the force 43 (the older form). Still BLOCKED-BY 0x1c4b00 (declarations),
+// 0x1ec690 (its draft is disabled) and 0x1e55d0 (another lane's file this round).
+// M3 lane 4 r223 (fast with 0x119bc0 and 0x1c4b00, control 14): the velocity copy into the first object pointer with no
+// second lookup 302 (1009 bytes); the force bool declared bare at the top of the block 14; the re-fetched object pointer
+// declared bare there 14; a named destination pointer for the +0x88 copy 14 (same code each); the 0x119bc0 result
+// compared `!= false` at its declaration 97 (1039 bytes). Still BLOCKED-BY 0x1c4b00 (its bool formal: declarations in
+// other lanes' files this round) and 0x1ec690 / 0x1eb6f0 (their file is another lane's this round).
+// M3 lane 1 r133 (fast with 0x119bc0, 0x1c4b00, 0x119020, 0x119c10 and 0x118e80, all matched each time; control 14):
+// the member store placed after the +0x88 copy 11 (the byte store then sinks past the force push; a statement order, 3
+// points, not kept); the flag local typed byte 14 (same code); the object's +0x88 as a typed vector member for the copy
+// 14 (same code); the member store after the 0x1c4b00 call 96 (1041 bytes: the flag is kept in a stack byte across the
+// call and read back twice); no member store 90 (re-measure). Still BLOCKED-BY 0x1c4b00's bool formal: three of its 14
+// declarations sit in files other lanes hold this round (src/bipeds.cpp, src/items.cpp, src/unknown_0a76b0.cpp), and by
+// 0x1ec690 (still a disabled draft behind its stub) for the copy's hoisted loads; lane 3 r258's held form (6) stands.
+// M3 lane 11 r138 (fast with 0x119bc0 and 0x1c4b00, matched throughout; control 14): the 0x119bc0 result held in
+// a `byte` 14, a `char` 14 (same code), stored to the member and the local in one chained assignment 14 (same code),
+// passed as `local_force != false` 95 (1038 B), the object's +0x88 copy through a named vector pointer 14 (same code).
+// Still BLOCKED-BY 0x1c4b00: retail has no member store; it keeps the result in its own stack byte and pushes the
+// containing dword, which only a bool last parameter gives, and that definition's file and seven of its declaration
+// files are other lanes' this round.
+// MiniMax H (11-20), NOT kept at review (statement order is match-only; code is main's): moving the move output's byte member store after the +0x88 copy scores 11 (was 14), so the byte store sinks past the force push as retail does; the tail still differs where retail keeps the copy's destination in EAX and spills the 0x119bc0 result to a stack byte that it pushes as a dword, which needs 0x1c4b00's bool formal in src/unknown_1c25a0.cpp and in its other declarations.
+// MiniMax B (11-20): no new form, no lower score (14): 0x1c4b00's bool formal is declared in another file, so the call's argument setup stays as it is; what is left is the one-row shift from the zero extension of the force argument and the 0x119bc0 result's own named bool.
+// MiniMax C (11-20): no new form, no lower score (14): retail computes the object-table destination in EAX and spills
+// and reloads the 0x119bc0 result at [esp+0x14]; this build keeps it in EDX, stores the flag at [esp+0x48] and pushes
+// the zero-extended flag. BLOCKED-BY 0x1c4b00: its last parameter is a long while the call hands it the bool force,
+// and that declaration lives in src/unknown_1c25a0.cpp, which this lane may not edit.
+// M3 lane 1 r160 (H2M_FAST with 0x119bc0, 0x1c4b00, 0x119020, 0x119c10 and 0x118e80, all matched each run; control 14):
+// one bool for the moving test and then the 0x119bc0 result (two definitions) with no member store 90 (the code of the
+// plain no-store form: nothing is spilled), with the member store 14 (same code); the force started false and set under
+// `if (function_119bc0(...))` 111 (1045 B); declared false at the top of the block and assigned from the call 90; a
+// function-scope force started false and OR-ed with the call result 90. Reading: without the member store the body is
+// one instruction short of retail from the 0x119bc0 call on (retail's byte spill and dword reload against one `movzx`),
+// so the store's 14 is a row realignment and not retail's shape. Still BLOCKED-BY 0x1c4b00's bool formal (this round one
+// of its declarations sits in src/unknown_1cec30.cpp, another lane's file, and one in a contributor's src/bipeds.cpp)
+// and by 0x1ec690 (not yet written) for the copy's hoisted loads. Body unchanged.
+// M3 lane 13 r150 (h2m fast with 0x1c4b00 and 0x11f0d0, both MATCH; control 14; 0x1c4b00's formal kept `long`): the object
+// write and the 0x1c4b00 call through a file-local inline (object, linear, angular, force) helper, without the member store 92,
+// with it 16 (first +0x273); the +0x88 copy component by component 106 (1050 B); the force bool declared at the top and
+// assigned at the call 14; the copy through a `vector3f *` to the re-fetched object's +0x88 14 (both the same code).
+// Still BLOCKED-BY 0x1c4b00 (round 272's bool form stays held: it raises contributor 0xe24f0).
+// M3 lane 1 r162 (h2m fast with 0x1c4b00, its callers and 0x1197b0's callees; control 14). Diagnostics, all restored:
+// 0x1c4b00's last parameter `bool` in its definition and all 14 declarations (none of those files held this round)
+// re-measured 90 with the member store (1038 B; 0xe24f0 579 -> 601) and 40 without it; on the 40 form the 0x119bc0 result
+// passed straight to the call 98, the member store after the call 100 (1043 B), the object looked up before the 0x119bc0
+// call 40, the result `bool const` 40 (both the same code); `inline` on 0xb7740's definition with
+// `function_b7740(arg_0, &local_11.field_c, NULL, true)` for the lookup and copy 279 (ten callers lost: it then expands
+// everywhere). Still BLOCKED-BY 0x1c4b00 and 0xb7740.
+// M3 lane 5 r243 (reduced image with 0x119bc0 and 0x1c4b00; control 14): the member set from the call and the local read
+// back from it 97; the re-fetched object held as a pointer to its +0x88 vector 14; the member and the local set in one
+// assignment 14 (same code); the member store after the copy with that vector pointer 11, with the re-fetched pointer
+// declared bare ahead of the call 11 (round 133's statement-order lead, a gain of 3: the force is still widened by
+// `movzx`). Reading: the member store into the move output blocks the copy's source loads (same local), so retail's
+// hoisted loads need the store gone, and without it only the bool formal gives retail's byte spill. Still BLOCKED-BY
+// 0x1c4b00 (one of its declarations is in src/unknown_1cec30.cpp, another lane's file this round, and contributor
+// 0xe24f0 rises with the bool formal).
+// M3 lane 1 r166 (h2m fast with 0x1197b0, 0x11f0d0, 0x1faf80, 0x109290 and 0x1c4b00; control 14): the +0x88 copy by
+// memcpy 14; the re-fetched object pointer `*const` 14 (both the same code); the move output's byte member passed as
+// the force 43 (1035 B); the object looked up ahead of the 0x119bc0 call 16; the force passed as `local_force ? 1 : 0`
+// 95 (1038 B). Still BLOCKED-BY 0x1c4b00 (three of its declarations sit in other lanes' files this round).
+// M3 lane 8 r236 (h2m fast with 0x119bc0, 0x1c4b00, 0x119020, 0x119c10, 0x118e80, 0x1197b0 and 0x11f0d0, all but
+// 0x1197b0 matched each run; control 14; body unchanged). Lead, not kept (an anonymous overlay and a one-caller helper,
+// both match-only; build/r236/lead-0x118700-union-helper.patch): the 0x119bc0 result stored into the flag member of a
+// local bool/long overlay (two members at one address) and its long member passed to a file-local inline (object_index, linear,
+// angular, long force) helper that does the object lookup, the `if (linear)` / `if (angular)` copies and the 0x1c4b00
+// call: 6 at 1034 bytes with 0x1c4b00's formal left `long` and no other file touched (retail's own stack byte, the
+// dword push and the copy's early i load; left are the copy's j and k loads, which retail runs ahead of the stores
+// through the object: the move output's escape through 0x1e55d0). It equals round 258's held form without the bool
+// formal, so 0x1c4b00's signature is not what blocks the last rows. Other forms: that overlay without the helper 40
+// (re-measure); the helper with the member store kept and the member's dword read through a `long const *` cast as the
+// force 29 (1035 B); that cast read without the helper 38; the flag member typed `long` and passed as the force 96
+// (1038 B). Still BLOCKED-BY 0x1ec690 (not yet written) and 0x1eb6f0 for the copy's hoisted loads.
+// M3 lane 2 r151 (fast screen; control 14): a one-use `vector3f` copy of the move output's velocity as the +0x88 store's
+// source (the call still takes the member's address) 35 (all three source loads now run ahead of the object pointer
+// and the force is widened into ECX); that copy without the member store 93 (first +0x73); that copy with the member
+// store after it 36; the copy declared after the re-fetched object pointer 35; the force local typed `byte` 14 (same
+// code). Reading: a forced-ranking search keeps two semantic rows in every forced decision (the force's byte spill and
+// its dword push), so register choice alone cannot reach retail while 0x1c4b00's formal is `long`. Still BLOCKED-BY
+// 0x1c4b00.
+// M3 lane 8 r239 (h2m fast with 0x119bc0, 0x1c4b00, 0x119020, 0x119c10 and 0x118e80, all MATCH each run; control 14):
+// the force bool declared bare at function scope and assigned at the call 14; the re-fetched object pointer declared bare
+// at function scope 14; the re-fetched pointer declared bare ahead of the 0x119bc0 call and assigned after the member
+// store 14 (the three the same code); the move output declared at function scope 19 (first +0x225, its homes move);
+// the +0x88 copy member by member through a pointer to the object's vector 40 (1046 B). Still BLOCKED-BY 0x1c4b00 (its
+// bool formal: one declaration sits in src/items.cpp, another lane's file this round, and contributor 0xe24f0 rises)
+// and 0x1ec690 (a stub; its disabled draft costs two matches) for the copy's hoisted loads.
 // @retail 0x118700
 bool __stdcall function_118700(long arg_0)
 {
@@ -1369,13 +1397,13 @@ bool __stdcall function_118700(long arg_0)
             local_0->up = local_11.field_24;
             function_1e5af0(local_9, &local_0->forward, &local_0->up, (s_biped_physics_output *)&local_3);
         }
-        vector3f *local_12 = (vector3f *)((byte *)&local_3 + 0x138);
-        bool local_13 = local_12->k * local_12->k + local_12->j * local_12->j + local_12->i * local_12->i > 0.0f;
+        bool local_13 = length_sq3f(&local_3.field_138) > 0.0f;
         forward_flags_set(&local_0->flags, 0x10, local_13);
-        bool local_14 = function_119bc0(arg_0);
+        bool local_force = function_119bc0(arg_0);
+        local_11.field_8 = local_force;
         s_forward_object *local_15 = ((s_forward_object_header *)g_4e0300->data)[arg_0 & 0xffff].object;
         *(vector3f *)((byte *)local_15 + 0x88) = local_11.field_c;
-        function_1c4b00(arg_0, &local_11.field_c, NULL, local_14);
+        function_1c4b00(arg_0, &local_11.field_c, NULL, local_force);
         function_119500(arg_0, local_11.field_4, (s_orientation_request_118f90 *)&local_6);
         function_1195c0(arg_0, (s_orientation_request_118f90 *)&local_6);
         if (!TEST_FIELD_BIT(local_0->frozen) && (*((byte *)local_0 + 0x144) & 8)
